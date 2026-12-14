@@ -29,6 +29,8 @@
 //
 // Aegisub Project http://www.aegisub.org/
 
+#include <project.h>
+
 #include "command.h"
 
 #include "../compat.h"
@@ -44,7 +46,6 @@
 
 #include <libaegisub/fs.h>
 #include <libaegisub/path.h>
-#include <libaegisub/make_unique.h>
 
 #include <wx/msgdlg.h>
 #include <wx/utils.h>
@@ -60,7 +61,22 @@ struct tool_assdraw final : public Command {
 	STR_HELP("Launch the ASSDraw3 tool for vector drawing")
 
 	void operator()(agi::Context *) override {
-		wxExecute("\"" + config::path->Decode("?data/ASSDraw3.exe").wstring() + "\"");
+		// 以 argv 数组形式执行，避免路径含空格/特殊字符时的命令行解析问题
+		const wxString assdraw_path = config::path->Decode("?data/ASSDraw3.exe").string();
+		const wxChar *assdraw_argv[] = { assdraw_path.t_str(), nullptr };
+		wxExecute(assdraw_argv);
+	}
+};
+
+struct close_subtitles final : public Command {
+	CMD_NAME("tool/close_subtitles")
+	STR_MENU("Close Subtitles")
+	STR_DISP("Close Subtitles")
+	STR_HELP("Turn off subtitles and related resources")
+
+	void operator()(agi::Context *c) override {
+		c->videoController->Stop();
+		c->project->CloseSubtitles();
 	}
 };
 
@@ -207,7 +223,7 @@ struct tool_translation_assistant final : public Command {
 			c->dialog->ShowModal<DialogTranslation>(c);
 		}
 		catch (DialogTranslation::NothingToTranslate const&) {
-			wxMessageBox(_("There is nothing to translate in the file."));
+			wxMessageBox(_("There is nothing to translate in the file."), _("Message"));
 		}
 	}
 };
@@ -278,25 +294,26 @@ struct tool_translation_assistant_insert final : public tool_translation_assista
 
 namespace cmd {
 	void init_tool() {
-		reg(agi::make_unique<tool_export>());
-		reg(agi::make_unique<tool_font_collector>());
-		reg(agi::make_unique<tool_line_select>());
-		reg(agi::make_unique<tool_resampleres>());
-		reg(agi::make_unique<tool_style_assistant>());
-		reg(agi::make_unique<tool_styling_assistant_commit>());
-		reg(agi::make_unique<tool_styling_assistant_preview>());
-		reg(agi::make_unique<tool_style_manager>());
-		reg(agi::make_unique<tool_time_kanji>());
-		reg(agi::make_unique<tool_time_postprocess>());
-		reg(agi::make_unique<tool_translation_assistant>());
+		reg(std::make_unique<close_subtitles>());
+		reg(std::make_unique<tool_export>());
+		reg(std::make_unique<tool_font_collector>());
+		reg(std::make_unique<tool_line_select>());
+		reg(std::make_unique<tool_resampleres>());
+		reg(std::make_unique<tool_style_assistant>());
+		reg(std::make_unique<tool_styling_assistant_commit>());
+		reg(std::make_unique<tool_styling_assistant_preview>());
+		reg(std::make_unique<tool_style_manager>());
+		reg(std::make_unique<tool_time_kanji>());
+		reg(std::make_unique<tool_time_postprocess>());
+		reg(std::make_unique<tool_translation_assistant>());
 #ifdef _WIN32
 		if (agi::fs::FileExists(config::path->Decode("?data/ASSDraw3.exe")))
-			reg(agi::make_unique<tool_assdraw>());
+			reg(std::make_unique<tool_assdraw>());
 #endif
-		reg(agi::make_unique<tool_translation_assistant_commit>());
-		reg(agi::make_unique<tool_translation_assistant_preview>());
-		reg(agi::make_unique<tool_translation_assistant_next>());
-		reg(agi::make_unique<tool_translation_assistant_prev>());
-		reg(agi::make_unique<tool_translation_assistant_insert>());
+		reg(std::make_unique<tool_translation_assistant_commit>());
+		reg(std::make_unique<tool_translation_assistant_preview>());
+		reg(std::make_unique<tool_translation_assistant_next>());
+		reg(std::make_unique<tool_translation_assistant_prev>());
+		reg(std::make_unique<tool_translation_assistant_insert>());
 	}
 }

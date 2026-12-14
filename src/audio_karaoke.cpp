@@ -14,11 +14,6 @@
 //
 // Aegisub Project http://www.aegisub.org/
 
-/// @file audio_karaoke.cpp
-/// @brief Karaoke table UI in audio box (not in audio display)
-/// @ingroup audio_ui
-///
-
 #include "audio_karaoke.h"
 
 #include "include/aegisub/context.h"
@@ -34,12 +29,13 @@
 #include "options.h"
 #include "project.h"
 #include "selection_controller.h"
+#include "theme.h"
 #include "utils.h"
 
-#include <libaegisub/make_unique.h>
+#include <libaegisub/ass/karaoke.h>
+#include <libaegisub/unicode.h>
 
 #include <algorithm>
-#include <boost/locale/boundary.hpp>
 #include <wx/bmpbuttn.h>
 #include <wx/button.h>
 #include <wx/dcclient.h>
@@ -64,15 +60,15 @@ AudioKaraoke::AudioKaraoke(wxWindow *parent, agi::Context *c)
 , file_changed(c->ass->AddCommitListener(&AudioKaraoke::OnFileChanged, this))
 , audio_opened(c->project->AddAudioProviderListener(&AudioKaraoke::OnAudioOpened, this))
 , active_line_changed(c->selectionController->AddActiveLineListener(&AudioKaraoke::OnActiveLineChanged, this))
-, kara(agi::make_unique<AssKaraoke>())
+, kara(std::make_unique<agi::ass::Karaoke>())
 {
 	using std::bind;
 
-	cancel_button = new wxBitmapButton(this, -1, GETIMAGE(kara_split_cancel_16));
+	cancel_button = new wxBitmapButton(this, -1, ICON(kara_split_cancel));
 	cancel_button->SetToolTip(_("Discard all uncommitted splits"));
 	cancel_button->Bind(wxEVT_BUTTON, bind(&AudioKaraoke::CancelSplit, this));
 
-	accept_button = new wxBitmapButton(this, -1, GETIMAGE(kara_split_accept_16));
+	accept_button = new wxBitmapButton(this, -1, ICON(kara_split_accept));
 	accept_button->SetToolTip(_("Commit splits"));
 	accept_button->Bind(wxEVT_BUTTON, bind(&AudioKaraoke::AcceptSplit, this));
 
@@ -84,9 +80,9 @@ AudioKaraoke::AudioKaraoke(wxWindow *parent, agi::Context *c)
 	main_sizer->Add(split_area, wxSizerFlags(1).Expand());
 	SetSizerAndFit(main_sizer);
 
-	/// @todo subscribe
-	split_font.SetFaceName(FontFace("Audio/Karaoke"));
-	split_font.SetPointSize(OPT_GET("Audio/Karaoke/Font Size")->GetInt());
+	SetStyle();
+	kara_font_face_connection = OPT_SUB("Audio/Karaoke/Font Face", &AudioKaraoke::SetStyle, this);
+	kara_font_size_connection = OPT_SUB("Audio/Karaoke/Font Size", &AudioKaraoke::SetStyle, this);
 
 	split_area->Bind(wxEVT_SIZE, &AudioKaraoke::OnSize, this);
 	split_area->Bind(wxEVT_PAINT, &AudioKaraoke::OnPaint, this);
@@ -141,7 +137,7 @@ void AudioKaraoke::SetEnabled(bool en) {
 	}
 }
 
-void AudioKaraoke::OnSize(wxSizeEvent &evt) {
+void AudioKaraoke::OnSize(wxSizeEvent &) {
 	RenderText();
 	Refresh(false);
 }
@@ -158,7 +154,7 @@ void AudioKaraoke::OnPaint(wxPaintEvent &) {
 
 	// Draw the split line under the mouse
 	if (click_will_remove_split)
-		dc.SetPen(*wxRED);
+		dc.SetPen(GetSemanticErrorColour());
 	else
 		dc.SetPen(wxSystemSettings::GetColour(wxSYS_COLOUR_HIGHLIGHT));
 	dc.DrawLine(mouse_pos, 0, mouse_pos, h);
@@ -166,7 +162,7 @@ void AudioKaraoke::OnPaint(wxPaintEvent &) {
 	dc.SetPen(*wxTRANSPARENT_PEN);
 
 	int width_past_bmp = w + scroll_x - rendered_line.GetWidth();
-	dc.SetBrush(*wxWHITE_BRUSH);
+	dc.SetBrush(wxBrush(wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOW)));
 	if (width_past_bmp > 0)
 		dc.DrawRectangle(w - width_past_bmp, 0, width_past_bmp, h);
 
@@ -179,12 +175,12 @@ void AudioKaraoke::OnPaint(wxPaintEvent &) {
 			wxPoint(4, h / 2),
 			wxPoint(10, h / 2 + 6)
 		};
-		dc.SetBrush(*wxBLACK_BRUSH);
+		dc.SetBrush(wxBrush(wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOWTEXT)));
 		dc.DrawPolygon(3, triangle);
 	}
 
 	if (rendered_line.GetWidth() - scroll_x > w) {
-		dc.SetBrush(*wxWHITE_BRUSH);
+		dc.SetBrush(wxBrush(wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOW)));
 		dc.DrawRectangle(w - 20, 0, 20, h);
 
 		wxPoint triangle[] = {
@@ -192,7 +188,7 @@ void AudioKaraoke::OnPaint(wxPaintEvent &) {
 			wxPoint(w - 4, h / 2),
 			wxPoint(w - 10, h / 2 + 6)
 		};
-		dc.SetBrush(*wxBLACK_BRUSH);
+		dc.SetBrush(wxBrush(wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOWTEXT)));
 		dc.DrawPolygon(3, triangle);
 	}
 }
@@ -227,7 +223,7 @@ void AudioKaraoke::RenderText() {
 		dc.DrawLine(syl_line, 0, syl_line, bmp_size.GetHeight());
 }
 
-void AudioKaraoke::AddMenuItem(wxMenu &menu, std::string const& tag, wxString const& help, std::string const& selected) {
+void AudioKaraoke::AddMenuItem(wxMenu &menu, std::string_view tag, wxString const& help, std::string_view selected) {
 	wxMenuItem *item = menu.AppendCheckItem(-1, to_wx(tag), help);
 	menu.Bind(wxEVT_MENU, std::bind(&AudioKaraoke::SetTagType, this, tag), item->GetId());
 	item->Check(tag == selected);
@@ -237,7 +233,7 @@ void AudioKaraoke::OnContextMenu(wxContextMenuEvent&) {
 	if (!enabled) return;
 
 	wxMenu context_menu(_("Karaoke tag"));
-	std::string type = kara->GetTagType();
+	auto type = kara->GetTagType();
 
 	AddMenuItem(context_menu, "\\k", _("Change karaoke tag to \\k"), type);
 	AddMenuItem(context_menu, "\\kf", _("Change karaoke tag to \\kf"), type);
@@ -321,7 +317,7 @@ void AudioKaraoke::OnScrollTimer() {
 
 	int max_scroll = rendered_line.GetWidth() + 20 - split_area->GetClientSize().GetWidth();
 	if (scroll_x < 0 || scroll_x > max_scroll) {
-		scroll_x = mid(0, scroll_x, max_scroll);
+		scroll_x = std::clamp(scroll_x, 0, max_scroll);
 		scroll_timer.Stop();
 	}
 
@@ -335,26 +331,23 @@ void AudioKaraoke::OnScrollTimer(wxTimerEvent&) {
 void AudioKaraoke::LoadFromLine() {
 	scroll_x = 0;
 	scroll_timer.Stop();
-	kara->SetLine(active_line, true);
+	SetKaraokeLine(*kara, active_line, true);
 	SetDisplayText();
 	accept_button->Enable(kara->GetText() != active_line->Text);
 	cancel_button->Enable(false);
 }
 
 void AudioKaraoke::SetDisplayText() {
-	using namespace boost::locale::boundary;
-
 	wxMemoryDC dc;
 	dc.SetFont(split_font);
 
-	auto get_char_width = [&](std::string const& character) -> int {
-		const auto it = char_widths.find(character);
-		if (it != end(char_widths))
+	auto get_char_width = [&](std::string_view character) -> int {
+		if (auto it = char_widths.find(character); it != char_widths.end())
 			return it->second;
 
 		const auto size = dc.GetTextExtent(to_wx(character));
 		char_height = std::max(char_height, size.GetHeight());
-		char_widths[character] = size.GetWidth();
+		char_widths.emplace(character, size.GetWidth());
 		return size.GetWidth();
 	};
 
@@ -381,10 +374,11 @@ void AudioKaraoke::SetDisplayText() {
 		char_to_byte.push_back(1);
 
 		size_t syl_idx = 1;
-		const ssegment_index characters(character, begin(syl.text), end(syl.text));
-		for (auto chr : characters) {
+		agi::BreakIterator characters;
+		characters.set_text(syl.text);
+		for (; !characters.done(); characters.next()) {
 			// Calculate the width in pixels of this character
-			const std::string character = chr.str();
+			const auto character = characters.current();
 			const int width = get_char_width(character);
 			char_width = std::max(char_width, width);
 			str_char_widths.push_back(width);
@@ -425,7 +419,24 @@ void AudioKaraoke::AcceptSplit() {
 	cancel_button->Enable(false);
 }
 
-void AudioKaraoke::SetTagType(std::string const& new_tag) {
+void AudioKaraoke::SetTagType(std::string_view new_tag) {
 	kara->SetTagType(new_tag);
 	AcceptSplit();
+}
+
+void AudioKaraoke::SetStyle() {
+	wxString fontname = FontFace("Audio/Karaoke");
+	if (!fontname.empty()) split_font.SetFaceName(fontname);
+	split_font.SetPointSize(OPT_GET("Audio/Karaoke/Font Size")->GetInt());
+
+	// Clear cached character metrics since font changed
+	char_widths.clear();
+	char_height = 0;
+	char_width = 0;
+
+	// Recalculate layout with new font
+	if (enabled && active_line) {
+		SetDisplayText();
+		split_area->Refresh(false);
+	}
 }

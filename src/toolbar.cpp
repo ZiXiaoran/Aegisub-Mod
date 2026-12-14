@@ -12,7 +12,7 @@
 // ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 // OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
-/// @file menutool.cpp
+/// @file toolbar.cpp
 /// @brief Dynamic menu toolbar generator.
 /// @ingroup toolbar menu
 
@@ -23,14 +23,13 @@
 #include "include/aegisub/hotkey.h"
 #include "libresrc/libresrc.h"
 #include "options.h"
-#include "retina_helper.h"
 
 #include <libaegisub/hotkey.h>
 #include <libaegisub/json.h>
 #include <libaegisub/log.h>
 #include <libaegisub/signal.h>
+#include <libaegisub/string.h>
 
-#include <boost/algorithm/string/join.hpp>
 #include <boost/interprocess/streams/bufferstream.hpp>
 #include <vector>
 
@@ -60,16 +59,11 @@ namespace {
 		/// Hotkey context
 		std::string ht_context;
 
-		RetinaHelper retina_helper;
-
 		/// Current icon size
 		int icon_size;
 
 		/// Listener for icon size change signal
 		agi::signal::Connection icon_size_slot;
-
-		/// Listener for scale factor change signal
-		agi::signal::Connection scale_factor_slot;
 
 		/// Listener for hotkey change signal
 		agi::signal::Connection hotkeys_changed_slot;
@@ -142,8 +136,8 @@ namespace {
 					flags & cmd::COMMAND_TOGGLE ? wxITEM_CHECK :
 					wxITEM_NORMAL;
 
-				wxBitmap const& bitmap = command->Icon(icon_size, retina_helper.GetScaleFactor(), GetLayoutDirection());
-				AddTool(TOOL_ID_BASE + commands.size(), command->StrDisplay(context), bitmap, GetTooltip(command), kind);
+				wxBitmap const& bitmap = command->Icon(icon_size, GetContentScaleFactor(), GetLayoutDirection());
+				AddTool(TOOL_ID_BASE + commands.size(), command->StrDisplay(context), bitmap, command->GetTooltip(ht_context), kind);
 
 				commands.push_back(command);
 				needs_onidle = needs_onidle || flags != cmd::COMMAND_NORMAL;
@@ -162,7 +156,7 @@ namespace {
 
 			std::vector<std::string> hotkeys = hotkey::get_hotkey_strs(ht_context, command->name());
 			if (!hotkeys.empty())
-				ret += to_wx(" (" + boost::join(hotkeys, "/") + ")");
+				ret += to_wx(" (" + agi::Join("/", hotkeys) + ")");
 
 			return ret;
 		}
@@ -173,16 +167,13 @@ namespace {
 		, name(std::move(name))
 		, context(c)
 		, ht_context(std::move(ht_context))
-		, retina_helper(parent)
 		, icon_size(OPT_GET("App/Toolbar Icon Size")->GetInt())
 		, icon_size_slot(OPT_SUB("App/Toolbar Icon Size", &Toolbar::OnIconSizeChange, this))
-		, scale_factor_slot(retina_helper.AddScaleFactorListener([=](double scale) {
-			RegenerateToolbar();
-		}))
 		, hotkeys_changed_slot(hotkey::inst->AddHotkeyChangeListener(&Toolbar::RegenerateToolbar, this))
 		{
 			Populate();
 			Bind(wxEVT_TOOL, &Toolbar::OnClick, this);
+			Bind(wxEVT_DPI_CHANGED, [this] (wxDPIChangedEvent &e) { RegenerateToolbar(); e.Skip(); });
 		}
 
 		Toolbar(wxFrame *parent, std::string name, agi::Context *c, std::string ht_context)
@@ -190,21 +181,19 @@ namespace {
 		, name(std::move(name))
 		, context(c)
 		, ht_context(std::move(ht_context))
-		, retina_helper(parent)
 #ifndef __WXMAC__
 		, icon_size(OPT_GET("App/Toolbar Icon Size")->GetInt())
 		, icon_size_slot(OPT_SUB("App/Toolbar Icon Size", &Toolbar::OnIconSizeChange, this))
 #else
 		, icon_size(32)
-		, icon_size_slot(retina_helper.AddScaleFactorListener([=](double scale) {
-			RegenerateToolbar();
-		}))
+		, icon_size_slot(OPT_SUB("App/Toolbar Icon Size", &Toolbar::OnIconSizeChange, this))
 #endif
 		, hotkeys_changed_slot(hotkey::inst->AddHotkeyChangeListener(&Toolbar::RegenerateToolbar, this))
 		{
 			parent->SetToolBar(this);
 			Populate();
 			Bind(wxEVT_TOOL, &Toolbar::OnClick, this);
+			Bind(wxEVT_DPI_CHANGED, [this] (wxDPIChangedEvent &e) { RegenerateToolbar(); e.Skip(); });
 		}
 	};
 }

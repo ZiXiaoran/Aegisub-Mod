@@ -1,0 +1,14 @@
+[wrap-git]
+directory = ffmpeg
+url = https://gitlab.freedesktop.org/gstreamer/meson-ports/ffmpeg.git
+revision = meson-8.1
+depth = 1
+diff_files = ffmpeg/0001.patch, ffmpeg/0002.patch, ffmpeg/0003.patch
+
+[provide]
+libavformat = libavformat_dep
+libavcodec = libavcodec_dep
+libswscale = libswscale_dep
+libavutil = libavutil_dep
+libavfilter = libavfilter_dep
+libswresample = libswresample_dep

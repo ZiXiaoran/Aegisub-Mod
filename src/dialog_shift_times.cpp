@@ -40,12 +40,12 @@
 #include <libaegisub/cajun/reader.h>
 #include <libaegisub/cajun/writer.h>
 
-#include <boost/filesystem/path.hpp>
 #include <wx/dialog.h>
 #include <wx/listbox.h>
 #include <wx/radiobox.h>
 #include <wx/radiobut.h>
 #include <wx/sizer.h>
+#include <wx/statbox.h>
 #include <wx/textctrl.h>
 
 namespace {
@@ -87,13 +87,13 @@ public:
 };
 
 static wxString get_history_string(json::Object &obj) {
-	wxString filename = to_wx(obj["filename"]);
+	auto filename = to_wx(obj["filename"]);
 	if (filename.empty())
 		filename = _("unsaved");
 
-	wxString shift_amount(to_wx(obj["amount"]));
+	auto shift_amount = to_wx(obj["amount"]);
 	if (!obj["is by time"])
-		shift_amount = fmt_tl("%s frames", shift_amount);
+		shift_amount = fmt_plural(wxAtoi(shift_amount), "%s frame", "%s frames", shift_amount);
 
 	wxString shift_direction = obj["is backward"] ? _("backward") : _("forward");
 
@@ -117,8 +117,8 @@ static wxString get_history_string(json::Object &obj) {
 		lines += _("sel ");
 		for (auto it = sel.begin(); it != sel.end(); ++it) {
 			json::Object& range = *it;
-			int beg = (int64_t)range["start"];
-			int end = (int64_t)range["end"];
+			int64_t beg = range["start"];
+			int64_t end = range["end"];
 			if (beg == end)
 				lines += std::to_wstring(beg);
 			else
@@ -132,33 +132,39 @@ static wxString get_history_string(json::Object &obj) {
 }
 
 DialogShiftTimes::DialogShiftTimes(agi::Context *context)
-: wxDialog(context->parent, -1, _("Shift Times"))
+: wxDialog(context->parent, -1, _("Shift Times"), wxDefaultPosition, wxDefaultSize, wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER)
 , context(context)
 , history_filename(config::path->Decode("?user/shift_history.json"))
 , timecodes_loaded_slot(context->project->AddTimecodesListener(&DialogShiftTimes::OnTimecodesLoaded, this))
 , selected_set_changed_slot(context->selectionController->AddSelectionListener(&DialogShiftTimes::OnSelectedSetChanged, this))
 {
-	SetIcon(GETICON(shift_times_toolbutton_16));
+	SetIcons(GETICONS(shift_times_toolbutton));
+
+	// Create static box sizers
+	wxStaticBoxSizer *shift_by_sizer = new wxStaticBoxSizer(wxVERTICAL, this, _("Shift by"));
+	wxStaticBoxSizer *history_sizer = new wxStaticBoxSizer(wxVERTICAL, this, _("Load from history"));
+	wxWindow *shift_by_static_box = shift_by_sizer->GetStaticBox();
+	wxWindow *history_static_box = history_sizer->GetStaticBox();
 
 	// Create controls
-	shift_by_time = new wxRadioButton(this, -1, _("&Time: "), wxDefaultPosition, wxDefaultSize, wxRB_GROUP);
+	shift_by_time = new wxRadioButton(shift_by_static_box, -1, _("&Time: "), wxDefaultPosition, wxDefaultSize, wxRB_GROUP);
 	shift_by_time->SetToolTip(_("Shift by time"));
 	shift_by_time->Bind(wxEVT_RADIOBUTTON, &DialogShiftTimes::OnByTime, this);
 
-	shift_by_frames = new wxRadioButton(this, -1 , _("&Frames: "));
+	shift_by_frames = new wxRadioButton(shift_by_static_box, -1 , _("&Frames: "));
 	shift_by_frames->SetToolTip(_("Shift by frames"));
 	shift_by_frames->Bind(wxEVT_RADIOBUTTON, &DialogShiftTimes::OnByFrames, this);
 
-	shift_time = new TimeEdit(this, -1, context);
+	shift_time = new TimeEdit(shift_by_static_box, -1, context);
 	shift_time->SetToolTip(_("Enter time in h:mm:ss.cs notation"));
 
-	shift_frames = new wxTextCtrl(this, -1);
+	shift_frames = new wxTextCtrl(shift_by_static_box, -1);
 	shift_frames->SetToolTip(_("Enter number of frames to shift by"));
 
-	shift_forward = new wxRadioButton(this, -1, _("For&ward"), wxDefaultPosition, wxDefaultSize, wxRB_GROUP);
+	shift_forward = new wxRadioButton(shift_by_static_box, -1, _("For&ward"), wxDefaultPosition, wxDefaultSize, wxRB_GROUP);
 	shift_forward->SetToolTip(_("Shifts subs forward, making them appear later. Use if they are appearing too soon."));
 
-	shift_backward = new wxRadioButton(this, -1, _("&Backward"));
+	shift_backward = new wxRadioButton(shift_by_static_box, -1, _("&Backward"));
 	shift_backward->SetToolTip(_("Shifts subs backward, making them appear earlier. Use if they are appearing too late."));
 
 	wxString selection_mode_vals[] = { _("&All rows"), _("Selected &rows"), _("Selection &onward") };
@@ -167,9 +173,9 @@ DialogShiftTimes::DialogShiftTimes(agi::Context *context)
 	wxString time_field_vals[] = { _("Start a&nd End times"), _("&Start times only"), _("&End times only") };
 	time_fields = new wxRadioBox(this, -1, _("Times"), wxDefaultPosition, wxDefaultSize, 3, time_field_vals, 1);
 
-	history_box = new wxListBox(this, -1, wxDefaultPosition, wxSize(350, 100), 0, nullptr, wxLB_HSCROLL);
+	history_box = new wxListBox(history_static_box, -1, wxDefaultPosition, wxSize(350, 100), 0, nullptr, wxLB_HSCROLL);
 
-	wxButton *clear_button = new wxButton(this, -1, _("&Clear"));
+	wxButton *clear_button = new wxButton(history_static_box, -1, _("&Clear"));
 	clear_button->Bind(wxEVT_BUTTON, &DialogShiftTimes::OnClear, this);
 
 	// Set initial control states
@@ -190,17 +196,17 @@ DialogShiftTimes::DialogShiftTimes(agi::Context *context)
 		shift_frames->Disable();
 
 	// Position controls
-	wxSizer *shift_amount_sizer = new wxFlexGridSizer(2, 2, 5, 5);
+	wxFlexGridSizer* shift_amount_sizer = new wxFlexGridSizer(2, 2, 5, 5);
+	shift_amount_sizer->AddGrowableCol(1, 1);
 	shift_amount_sizer->Add(shift_by_time, wxSizerFlags(0).Align(wxALIGN_CENTER_VERTICAL));
-	shift_amount_sizer->Add(shift_time, wxSizerFlags(1));
+	shift_amount_sizer->Add(shift_time, wxSizerFlags().Expand());
 	shift_amount_sizer->Add(shift_by_frames, wxSizerFlags(0).Align(wxALIGN_CENTER_VERTICAL));
-	shift_amount_sizer->Add(shift_frames, wxSizerFlags(1));
+	shift_amount_sizer->Add(shift_frames, wxSizerFlags().Expand());
 
 	wxSizer *shift_direction_sizer = new wxBoxSizer(wxHORIZONTAL);
 	shift_direction_sizer->Add(shift_forward, wxSizerFlags(1).Expand());
 	shift_direction_sizer->Add(shift_backward, wxSizerFlags(1).Expand().Border(wxLEFT));
 
-	wxSizer *shift_by_sizer = new wxStaticBoxSizer(wxVERTICAL, this, _("Shift by"));
 	shift_by_sizer->Add(shift_amount_sizer, wxSizerFlags().Expand());
 	shift_by_sizer->Add(shift_direction_sizer, wxSizerFlags().Expand().Border(wxTOP));
 
@@ -209,7 +215,6 @@ DialogShiftTimes::DialogShiftTimes(agi::Context *context)
 	left_sizer->Add(selection_mode, wxSizerFlags().Expand().Border(wxBOTTOM));
 	left_sizer->Add(time_fields, wxSizerFlags().Expand());
 
-	wxSizer *history_sizer = new wxStaticBoxSizer(wxVERTICAL, this, _("Load from history"));
 	history_sizer->Add(history_box, wxSizerFlags(1).Expand());
 	history_sizer->Add(clear_button, wxSizerFlags().Expand().Border(wxTOP));
 
@@ -219,7 +224,9 @@ DialogShiftTimes::DialogShiftTimes(agi::Context *context)
 
 	wxSizer *main_sizer = new wxBoxSizer(wxVERTICAL);
 	main_sizer->Add(top_sizer, wxSizerFlags().Border(wxALL & ~wxBOTTOM));
-	main_sizer->Add(CreateButtonSizer(wxOK | wxCANCEL | wxHELP), wxSizerFlags().Right().Border());
+	const auto btn = CreateStdDialogButtonSizer(wxOK | wxCANCEL | wxHELP);
+	btn->GetHelpButton()->SetLabel(_("Help"));
+	main_sizer->Add(btn, wxSizerFlags().Right().Border());
 	SetSizerAndFit(main_sizer);
 	CenterOnParent();
 
@@ -288,12 +295,12 @@ void DialogShiftTimes::OnHistoryClick(wxCommandEvent &evt) {
 
 	json::Object& obj = history[entry];
 	if (obj["is by time"]) {
-		shift_time->SetTime(agi::Time((std::string)obj["amount"]));
+		shift_time->SetTime(agi::Time((std::string&)obj["amount"]));
 		shift_by_time->SetValue(true);
 		OnByTime(evt);
 	}
 	else {
-		shift_frames->SetValue(to_wx(obj["amount"]));
+		shift_frames->SetValue(to_wx((std::string&)obj["amount"]));
 		if (shift_by_frames->IsEnabled()) {
 			shift_by_frames->SetValue(true);
 			OnByFrames(evt);
@@ -348,6 +355,9 @@ void DialogShiftTimes::LoadHistory() {
 	}
 	catch (json::Exception const& e) {
 		LOG_D("dialog_shift_times/load_history") << "Cannot load shift times history: " << e.what();
+	}
+	catch (std::exception const& e) {
+		LOG_E("dialog_shift_times/load_history") << "Cannot load shift times history: " << e.what();
 	}
 	catch (...) {
 		history_box->Thaw();

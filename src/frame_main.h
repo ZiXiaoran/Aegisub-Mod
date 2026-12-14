@@ -27,7 +27,10 @@
 //
 // Aegisub Project http://www.aegisub.org/
 
+#include <libaegisub/signal.h>
+
 #include <memory>
+#include <vector>
 #include <wx/frame.h>
 #include <wx/timer.h>
 
@@ -70,6 +73,9 @@ class FrameMain : public wxFrame {
 
 	void EnableToolBar(agi::OptionValue const& opt);
 
+	std::vector<agi::signal::Connection> opt_connections; ///< OPT_SUB连接，防止对象销毁后回调悬空
+	std::vector<agi::signal::Connection> signal_connections; ///< 信号连接，防止对象销毁后回调悬空
+
 	AudioBox *audioBox;      ///< The audio area
 	VideoBox *videoBox;      ///< The video area
 
@@ -86,13 +92,25 @@ public:
 	/// @param ms Time in milliseconds that the message should be visible
 	void StatusTimeout(wxString text,int ms=10000);
 
+	/// 所有状态栏文字统一前移三格（菜单帮助文字走 DoGiveHelp，其余走 SetStatusText）。
+	void SetStatusText(const wxString &text, int number = 0) override {
+		wxFrame::SetStatusText(text.empty() ? text : wxString(' ') + text, number);
+	}
+
+	void DoGiveHelp(const wxString &text, bool show) override {
+		wxFrame::DoGiveHelp(text.empty() ? text : wxString(' ') + text, show);
+	}
+
+
 	/// @brief Set the video and audio display visibility
 	/// @param video -1: leave unchanged; 0: hide; 1: show
 	/// @param audio -1: leave unchanged; 0: hide; 1: show
-	void SetDisplayMode(int showVid,int showAudio);
+	void SetDisplayMode(int video, int audio);
 
 	bool IsVideoShown() const { return showVideo; }
 	bool IsAudioShown() const { return showAudio; }
+	/// 返回 Context 指针，供 MCP 模块动态获取活动工程
+	agi::Context* GetContext() { return context.get(); }
 
 	DECLARE_EVENT_TABLE()
 };

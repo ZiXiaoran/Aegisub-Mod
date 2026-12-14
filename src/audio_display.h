@@ -30,8 +30,9 @@
 //
 #include <libaegisub/signal.h>
 
+#include "utils.h"
+
 #include <chrono>
-#include <cstdint>
 #include <memory>
 
 #include <wx/gdicmn.h>
@@ -48,10 +49,8 @@ class AudioRendererBitmapProvider;
 class TimeRange;
 
 // Helper classes used in implementation of the audio display
-namespace {
-	class AudioDisplayScrollbar;
-	class AudioDisplayTimeline;
-}
+class AudioDisplayScrollbar;
+class AudioDisplayTimeline;
 class AudioDisplayInteractionObject;
 class AudioMarkerInteractionObject;
 
@@ -65,7 +64,10 @@ class AudioDisplay: public wxWindow {
 	agi::signal::Connection audio_open_connection;
 
 	std::vector<agi::signal::Connection> connections;
+	/// TimingController 相关的信号连接
+	std::vector<agi::signal::Connection> timing_connections;
 	agi::Context *context;
+	WindowImeBlocker ime_blocker_;
 
 	/// The audio renderer manager
 	std::unique_ptr<AudioRenderer> audio_renderer;
@@ -221,6 +223,10 @@ public:
 	void ScrollPixelToLeft(int pixel_position);
 
 	/// @brief Scroll the audio display
+	/// @param time Time in milliseconds to put at the center of the audio display
+	void ScrollTimeToCenter(int time);
+
+	/// @brief Scroll the audio display
 	/// @param range Time range to ensure is in view
 	///
 	/// If the entire range is already visible inside the display, nothing is
@@ -260,6 +266,12 @@ public:
 	///
 	/// See SetZoomLevel for a description of zoom levels.
 	int GetZoomLevel() const { return zoom_level; }
+
+	/// @brief Continuous zoom-out: 0 = default zoom, 1 = capped range.
+	void SetZoomOutFraction(double fraction);
+
+	/// @brief Apply a new zoom and refresh scrollbars/timeline.
+	void ApplyMsPerPixel(double new_ms_per_pixel);
 
 	/// @brief Get a textual description of a zoom level
 	/// @param level The zoom level to describe

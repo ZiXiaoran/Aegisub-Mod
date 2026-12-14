@@ -23,6 +23,7 @@
 #include "include/aegisub/context.h"
 #include "libresrc/libresrc.h"
 #include "options.h"
+#include "theme.h"
 #include "utils.h"
 #include "value_event.h"
 
@@ -30,7 +31,6 @@
 #include <libaegisub/format_path.h>
 #include <libaegisub/fs.h>
 #include <libaegisub/path.h>
-#include <libaegisub/make_unique.h>
 
 #include <wx/button.h>
 #include <wx/dialog.h>
@@ -46,6 +46,8 @@
 #include <wx/textctrl.h>
 #include <wx/wfstream.h>
 #include <wx/zipstrm.h>
+
+#include <algorithm>
 
 namespace {
 enum class FcMode {
@@ -89,12 +91,19 @@ wxDEFINE_EVENT(EVT_ADD_TEXT, ValueEvent<color_str_pair>);
 wxDEFINE_EVENT(EVT_COLLECTION_DONE, wxThreadEvent);
 
 void FontsCollectorThread(AssFile *subs, agi::fs::path const& destination, FcMode oper, wxEvtHandler *collector) {
-	agi::dispatch::Background().Async([=]{
+	agi::dispatch::Background().Async([subs, destination, oper, collector]{
 		auto AppendText = [&](wxString text, int colour) {
 			collector->AddPendingEvent(ValueEvent<color_str_pair>(EVT_ADD_TEXT, -1, {colour, text.Clone()}));
 		};
 
-		auto paths = FontCollector(AppendText).GetFontPaths(subs);
+		std::vector<agi::fs::path> paths;
+		try {
+			paths = FontCollector(AppendText).GetFontPaths(subs);
+		}
+		catch (agi::EnvironmentError const& err) {
+			AppendText(fmt_tl("* An error occurred when enumerating the used fonts: %s.\n", err.GetMessage()), 2);
+		}
+
 		if (paths.empty()) {
 			collector->AddPendingEvent(wxThreadEvent(EVT_COLLECTION_DONE));
 			return;
@@ -131,9 +140,9 @@ void FontsCollectorThread(AssFile *subs, agi::fs::path const& destination, FcMod
 				return;
 			}
 
-			out = agi::make_unique<wxFFileOutputStream>(destination.wstring());
+			out = std::make_unique<wxFFileOutputStream>(destination.wstring());
 			if (out->IsOk())
-				zip = agi::make_unique<wxZipOutputStream>(*out);
+				zip = std::make_unique<wxZipOutputStream>(*out);
 
 			if (!out->IsOk() || !zip || !zip->IsOk()) {
 				AppendText(fmt_tl("* Failed to open %s.\n", destination), 2);
@@ -187,6 +196,7 @@ void FontsCollectorThread(AssFile *subs, agi::fs::path const& destination, FcMod
 						zip->Write(in);
 					}
 				}
+				break;
 				default: break;
 			}
 
@@ -221,7 +231,7 @@ DialogFontsCollector::DialogFontsCollector(agi::Context *c)
 , subs(c->ass.get())
 , path(*c->path)
 {
-	SetIcon(GETICON(font_collector_button_16));
+	SetIcons(GETICONS(font_collector_button));
 
 	wxString modes[] = {
 		 _("Check fonts for availability")
@@ -233,37 +243,40 @@ DialogFontsCollector::DialogFontsCollector(agi::Context *c)
 #endif
 	};
 
-	mode = static_cast<FcMode>(mid<int>(0, OPT_GET("Tool/Fonts Collector/Action")->GetInt(), countof(modes)));
-	collection_mode = new wxRadioBox(this, -1, _("Action"), wxDefaultPosition, wxDefaultSize, countof(modes), modes, 1);
+	mode = static_cast<FcMode>(std::clamp<int>(OPT_GET("Tool/Fonts Collector/Action")->GetInt(), 0, static_cast<int>(std::size(modes)) - 1));
+	collection_mode = new wxRadioBox(this, -1, _("Action"), wxDefaultPosition, wxDefaultSize, std::size(modes), modes, 1);
 	collection_mode->SetSelection(static_cast<int>(mode));
 
 	if (c->path->Decode("?script") == "?script")
 		collection_mode->Enable(2, false);
 
-	wxStaticBoxSizer *destination_box = new wxStaticBoxSizer(wxVERTICAL, this, _("Destination"));
+	auto *destination_sizer = new wxStaticBoxSizer(wxVERTICAL, this, _("Destination"));
+	auto *destination_box = destination_sizer->GetStaticBox();
 
-	dest_label = new wxStaticText(this, -1, " ");
-	dest_ctrl = new wxTextCtrl(this, -1, c->path->Decode(OPT_GET("Path/Fonts Collector Destination")->GetString()).wstring());
-	dest_browse_button = new wxButton(this, -1, _("&Browse..."));
+	dest_label = new wxStaticText(destination_box, -1, " ");
+	dest_ctrl = new wxTextCtrl(destination_box, -1, to_wx(OPT_GET("Path/Fonts Collector Destination")->GetString()));
+	dest_browse_button = new wxButton(destination_box, -1, _("&Browse..."));
 
 	wxSizer *dest_browse_sizer = new wxBoxSizer(wxHORIZONTAL);
 	dest_browse_sizer->Add(dest_ctrl, wxSizerFlags(1).Border(wxRIGHT).Align(wxALIGN_CENTER_VERTICAL));
 	dest_browse_sizer->Add(dest_browse_button, wxSizerFlags());
 
-	destination_box->Add(dest_label, wxSizerFlags().Border(wxBOTTOM));
-	destination_box->Add(dest_browse_sizer, wxSizerFlags().Expand());
+	destination_sizer->Add(dest_label, wxSizerFlags().Border(wxBOTTOM));
+	destination_sizer->Add(dest_browse_sizer, wxSizerFlags().Expand());
 
-	wxStaticBoxSizer *log_box = new wxStaticBoxSizer(wxVERTICAL, this, _("Log"));
-	collection_log = new wxStyledTextCtrl(this, -1, wxDefaultPosition, wxSize(600, 300));
+	auto *log_sizer = new wxStaticBoxSizer(wxVERTICAL, this, _("Log"));
+	auto *log_box = log_sizer->GetStaticBox();
+	collection_log = new wxStyledTextCtrl(log_box, -1, wxDefaultPosition, this->FromDIP(wxSize(600, 300)));
 	collection_log->SetWrapMode(wxSTC_WRAP_WORD);
 	collection_log->SetMarginWidth(1, 0);
 	collection_log->SetReadOnly(true);
-	collection_log->StyleSetForeground(1, wxColour(0, 200, 0));
-	collection_log->StyleSetForeground(2, wxColour(200, 0, 0));
-	collection_log->StyleSetForeground(3, wxColour(200, 100, 0));
-	log_box->Add(collection_log, wxSizerFlags().Border());
+	collection_log->StyleSetForeground(1, GetSemanticSuccessColour());
+	collection_log->StyleSetForeground(2, GetSemanticErrorColour());
+	collection_log->StyleSetForeground(3, GetSemanticWarningColour());
+	log_sizer->Add(collection_log, wxSizerFlags().Border());
 
 	wxStdDialogButtonSizer *button_sizer = CreateStdDialogButtonSizer(wxOK | wxCANCEL | wxHELP);
+	button_sizer->GetHelpButton()->SetLabel(_("Help"));
 	start_btn = button_sizer->GetAffirmativeButton();
 	close_btn = button_sizer->GetCancelButton();
 	start_btn->SetLabel(_("&Start!"));
@@ -271,8 +284,8 @@ DialogFontsCollector::DialogFontsCollector(agi::Context *c)
 
 	wxSizer *main_sizer = new wxBoxSizer(wxVERTICAL);
 	main_sizer->Add(collection_mode, wxSizerFlags().Expand().Border());
-	main_sizer->Add(destination_box, wxSizerFlags().Expand().Border(wxALL & ~wxTOP));
-	main_sizer->Add(log_box, wxSizerFlags().Border(wxALL & ~wxTOP));
+	main_sizer->Add(destination_sizer, wxSizerFlags().Expand().Border(wxALL & ~wxTOP));
+	main_sizer->Add(log_sizer, wxSizerFlags().Border(wxALL & ~wxTOP));
 	main_sizer->Add(button_sizer, wxSizerFlags().Right().Border(wxALL & ~wxTOP));
 
 	SetSizerAndFit(main_sizer);
@@ -285,6 +298,7 @@ DialogFontsCollector::DialogFontsCollector(agi::Context *c)
 	dest_browse_button->Bind(wxEVT_BUTTON, &DialogFontsCollector::OnBrowse, this);
 	collection_mode->Bind(wxEVT_RADIOBOX, &DialogFontsCollector::OnRadio, this);
 	button_sizer->GetHelpButton()->Bind(wxEVT_BUTTON, std::bind(&HelpButton::OpenPage, "Fonts Collector"));
+	button_sizer->GetHelpButton()->SetLabel(_("Help"));
 	Bind(EVT_ADD_TEXT, &DialogFontsCollector::OnAddText, this);
 	Bind(EVT_COLLECTION_DONE, &DialogFontsCollector::OnCollectionComplete, this);
 }
@@ -294,29 +308,31 @@ void DialogFontsCollector::OnStart(wxCommandEvent &) {
 	collection_log->ClearAll();
 	collection_log->SetReadOnly(true);
 
-	agi::fs::path dest;
+	agi::fs::path dest_path;
 	if (mode != FcMode::CheckFontsOnly) {
-		dest = path.Decode(mode == FcMode::CopyToScriptFolder ? "?script/" : from_wx(dest_ctrl->GetValue()));
+		auto dest = mode == FcMode::CopyToScriptFolder ? "?script/" : from_wx(dest_ctrl->GetValue());
+		dest_path = path.Decode(dest);
 
 		if (mode != FcMode::CopyToZip) {
-			if (agi::fs::FileExists(dest))
+			if (agi::fs::FileExists(dest_path)) {
 				wxMessageBox(_("Invalid destination."), _("Error"), wxOK | wxICON_ERROR | wxCENTER, this);
+				return;
+			}
 			try {
-				agi::fs::CreateDirectory(dest);
+				agi::fs::CreateDirectory(dest_path);
 			}
 			catch (agi::Exception const&) {
 				wxMessageBox(_("Could not create destination folder."), _("Error"), wxOK | wxICON_ERROR | wxCENTER, this);
 				return;
 			}
 		}
-		else if (agi::fs::DirectoryExists(dest) || dest.filename().empty()) {
+		else if (agi::fs::DirectoryExists(dest_path) || dest_path.filename().empty()) {
 			wxMessageBox(_("Invalid path for .zip file."), _("Error"), wxOK | wxICON_ERROR | wxCENTER, this);
 			return;
 		}
-	}
 
-	if (mode != FcMode::CheckFontsOnly)
-		OPT_SET("Path/Fonts Collector Destination")->SetString(dest.string());
+		OPT_SET("Path/Fonts Collector Destination")->SetString(dest);
+	}
 
 	// Disable the UI while it runs as we don't support canceling
 	EnableCloseButton(false);
@@ -327,7 +343,7 @@ void DialogFontsCollector::OnStart(wxCommandEvent &) {
 	collection_mode->Enable(false);
 	dest_label->Enable(false);
 
-	FontsCollectorThread(subs, dest, mode, GetEventHandler());
+	FontsCollectorThread(subs, dest_path, mode, GetEventHandler());
 }
 
 void DialogFontsCollector::OnBrowse(wxCommandEvent &) {
@@ -337,7 +353,7 @@ void DialogFontsCollector::OnBrowse(wxCommandEvent &) {
 			_("Select archive file name"),
 			dest_ctrl->GetValue(),
 			wxFileName(dest_ctrl->GetValue()).GetFullName(),
-			".zip", "Zip Archives (*.zip)|*.zip",
+			".zip", _("Zip Archives") + " (*.zip)|*.zip",
 			wxFD_SAVE|wxFD_OVERWRITE_PROMPT);
 	}
 	else
@@ -400,7 +416,7 @@ void DialogFontsCollector::OnAddText(ValueEvent<color_str_pair> &event) {
 	auto const& utf8 = str.second.utf8_str();
 	collection_log->AppendTextRaw(utf8.data(), utf8.length());
 	if (str.first) {
-		collection_log->StartStyling(pos, 31);
+		collection_log->StartStyling(pos);
 		collection_log->SetStyling(utf8.length(), str.first);
 	}
 	collection_log->GotoPos(pos + utf8.length());

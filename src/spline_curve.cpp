@@ -35,6 +35,7 @@
 #include "spline_curve.h"
 #include "utils.h"
 
+#include <algorithm>
 #include <limits>
 
 SplineCurve::SplineCurve(Vector2D p1) : p1(p1), type(POINT) { }
@@ -71,7 +72,7 @@ std::pair<SplineCurve, SplineCurve> SplineCurve::Split(float t) {
 
 void SplineCurve::Smooth(Vector2D p0, Vector2D p5, float smooth) {
 	if (type != LINE || p1 == p2) return;
-	smooth = mid(0.f, smooth, 1.f);
+	smooth = std::clamp(smooth, 0.f, 1.f);
 
 	// Calculate intermediate points
 	Vector2D c1 = (p0 + p1) / 2.f;
@@ -112,6 +113,15 @@ Vector2D& SplineCurve::EndPoint() {
 		case LINE:    return p2;
 		case BICUBIC: return p4;
 		default:      return p1;
+	}
+}
+
+std::vector<Vector2D> SplineCurve::AnchorPoints() {
+	switch (type) {
+		case POINT:    return std::vector<Vector2D>({p1});
+		case LINE:     return std::vector<Vector2D>({p1, p2});
+		case BICUBIC:  return std::vector<Vector2D>({p1, p2, p3, p4});
+		default:       return std::vector<Vector2D>();
 	}
 }
 
@@ -157,7 +167,7 @@ float SplineCurve::GetQuickDistance(Vector2D ref) const {
 }
 
 float SplineCurve::GetClosestSegmentPart(Vector2D pt1, Vector2D pt2, Vector2D pt3) const {
-	return mid(0.f, (pt3 - pt1).Dot(pt2 - pt1) / (pt2 - pt1).SquareLen(), 1.f);
+	return std::clamp((pt3 - pt1).Dot(pt2 - pt1) / (pt2 - pt1).SquareLen(), 0.f, 1.f);
 }
 
 float SplineCurve::GetClosestSegmentDistance(Vector2D pt1, Vector2D pt2, Vector2D pt3) const {

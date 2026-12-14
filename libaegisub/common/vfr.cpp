@@ -45,26 +45,19 @@ void validate_timecodes(std::vector<int> const& timecodes) {
 		throw InvalidFramerate("Timecodes are all identical");
 }
 
-/// @brief Shift timecodes so that frame 0 starts at time 0
-/// @param timecodes List of timecodes to normalize
-void normalize_timecodes(std::vector<int> &timecodes) {
-	if (int front = timecodes.front())
-		boost::for_each(timecodes, [=](int &tc) { tc -= front; });
-}
-
 // A "start,end,fps" line in a v1 timecode file
 struct TimecodeRange {
 	int start;
 	int end;
 	double fps;
-	bool operator<(TimecodeRange const& cmp) const { return start < cmp.start; }
+	auto operator<=>(TimecodeRange const& cmp) const { return start <=> cmp.start; }
 };
 
 /// @brief Parse a single line of a v1 timecode file
 /// @param str Line to parse
 /// @return The line in TimecodeRange form, or TimecodeRange() if it's a comment
 TimecodeRange v1_parse_line(std::string const& str) {
-	if (str.empty() || str[0] == '#') return TimecodeRange();
+	if (str.empty() || str[0] == '#') return {};
 
 	boost::interprocess::ibufferstream ss(str.data(), str.size());
 	TimecodeRange range;
@@ -97,8 +90,8 @@ int64_t v1_parse(line_iterator<std::string> file, std::string line, std::vector<
 	if (fps > 1000.) throw InvalidFramerate("Assumed FPS must not be greater than 1000");
 
 	std::vector<TimecodeRange> ranges;
-	for (auto const& line : file) {
-		auto range = v1_parse_line(line);
+	for (auto const& cur_line : file) {
+		auto range = v1_parse_line(cur_line);
 		if (range.fps != 0)
 			ranges.push_back(range);
 	}
@@ -130,7 +123,7 @@ int64_t v1_parse(line_iterator<std::string> file, std::string line, std::vector<
 }
 }
 
-namespace agi { namespace vfr {
+namespace agi::vfr {
 Framerate::Framerate(double fps)
 : denominator(default_denominator)
 , numerator(int64_t(fps * denominator))
@@ -143,7 +136,7 @@ Framerate::Framerate(double fps)
 Framerate::Framerate(int64_t numerator, int64_t denominator, bool drop)
 : denominator(denominator)
 , numerator(numerator)
-, drop(drop && numerator % denominator != 0)
+, drop(drop && denominator != 0 && numerator % denominator != 0)
 {
 	if (numerator <= 0 || denominator <= 0)
 		throw InvalidFramerate("Numerator and denominator must both be greater than zero");
@@ -153,9 +146,8 @@ Framerate::Framerate(int64_t numerator, int64_t denominator, bool drop)
 
 void Framerate::SetFromTimecodes() {
 	validate_timecodes(timecodes);
-	normalize_timecodes(timecodes);
 	denominator = default_denominator;
-	numerator = (timecodes.size() - 1) * denominator * 1000 / timecodes.back();
+	numerator = (timecodes.size() - 1) * denominator * 1000 / (timecodes.back() - timecodes.front());
 	last = (timecodes.size() - 1) * denominator * 1000;
 }
 
@@ -171,28 +163,28 @@ Framerate::Framerate(std::initializer_list<int> timecodes)
 	SetFromTimecodes();
 }
 
-Framerate::Framerate(fs::path const& filename)
+Framerate::Framerate(agi::fs::path const& filename)
 : denominator(default_denominator)
 {
 	auto file = agi::io::Open(filename);
 	auto encoding = agi::charset::Detect(filename);
-	auto line = *line_iterator<std::string>(*file, encoding);
+	auto line = *line_iterator<std::string>(*file, encoding.c_str());
 	if (line == "# timecode format v2") {
-		copy(line_iterator<int>(*file, encoding), line_iterator<int>(), back_inserter(timecodes));
+		copy(line_iterator<int>(*file, encoding.c_str()), line_iterator<int>(), back_inserter(timecodes));
 		SetFromTimecodes();
 		return;
 	}
 	if (line == "# timecode format v1" || line.substr(0, 7) == "Assume ") {
 		if (line[0] == '#')
-			line = *line_iterator<std::string>(*file, encoding);
-		numerator = v1_parse(line_iterator<std::string>(*file, encoding), line, timecodes, last);
+			line = *line_iterator<std::string>(*file, encoding.c_str());
+		numerator = v1_parse(line_iterator<std::string>(*file, encoding.c_str()), line, timecodes, last);
 		return;
 	}
 
 	throw UnknownFormat(line);
 }
 
-void Framerate::Save(fs::path const& filename, int length) const {
+void Framerate::Save(agi::fs::path const& filename, int length) const {
 	agi::io::Save file(filename);
 	auto &out = file.Get();
 
@@ -221,11 +213,11 @@ int Framerate::FrameAtTime(int ms, Time type) const {
 	if (type == END)
 		return FrameAtTime(ms - 1);
 
-	if (ms < 0)
-		return int((ms * numerator / denominator - 999) / 1000);
+	if (ms < timecodes.front())
+		return int(((ms - timecodes.front()) * numerator / denominator - 999) / 1000);
 
 	if (ms > timecodes.back())
-		return int((ms * numerator - last + denominator - 1) / denominator / 1000) + (int)timecodes.size() - 1;
+		return static_cast<int>(((ms - timecodes.front() + 1) * numerator - last - numerator / 2 + (1000 * denominator - 1)) / (1000 * denominator) + timecodes.size()) - 2;
 
 	return (int)distance(lower_bound(timecodes.rbegin(), timecodes.rend(), ms, std::greater<int>()), timecodes.rend()) - 1;
 }
@@ -244,12 +236,16 @@ int Framerate::TimeAtFrame(int frame, Time type) const {
 		return cur + (next - cur + 1) / 2;
 	}
 
+	// 帧率未加载时 numerator 为 0，避免除零崩溃（上游 774ebb653）
+	if (numerator == 0)
+		return 0;
+
 	if (frame < 0)
-		return (int)(frame * denominator * 1000 / numerator);
+		return (int)(frame * denominator * 1000 / numerator) + timecodes.front();
 
 	if (frame >= (signed)timecodes.size()) {
 		int64_t frames_past_end = frame - (int)timecodes.size() + 1;
-		return int((frames_past_end * 1000 * denominator + last + numerator / 2) / numerator);
+		return int((frames_past_end * 1000 * denominator + last + numerator / 2) / numerator) + timecodes.front();
 	}
 
 	return timecodes[frame];
@@ -321,4 +317,4 @@ int Framerate::TimeAtSmpte(int h, int m, int s, int f) const {
 	return TimeAtFrame(FrameAtSmpte(h, m, s, f));
 }
 
-} }
+}

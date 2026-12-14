@@ -39,11 +39,11 @@
 
 #include <libaegisub/file_mapping.h>
 #include <libaegisub/log.h>
-#include <libaegisub/make_unique.h>
 #include <libaegisub/util.h>
 #include <libaegisub/ycbcr_conv.h>
 
 #include <boost/algorithm/string/case_conv.hpp>
+#include <algorithm>
 #include <memory>
 #include <vector>
 
@@ -128,7 +128,7 @@ class YUV4MPEGVideoProvider final : public VideoProvider {
 
 	agi::vfr::Framerate fps;
 
-	agi::ycbcr_converter conv{agi::ycbcr_matrix::bt601, agi::ycbcr_range::tv};
+	agi::ycbcr_converter conv{agi::ycbcr_matrix::SMPTE170M, agi::ycbcr_range::MPEG};
 
 	/// a list of byte positions detailing where in the file
 	/// each frame header can be found
@@ -388,7 +388,7 @@ int YUV4MPEGVideoProvider::IndexFile(uint64_t pos) {
 }
 
 void YUV4MPEGVideoProvider::GetFrame(int n, VideoFrame &frame) {
-	n = mid(0, n, num_frames - 1);
+	n = std::clamp(n, 0, num_frames - 1);
 
 	int uv_width = w / 2;
 
@@ -427,6 +427,6 @@ void YUV4MPEGVideoProvider::GetFrame(int n, VideoFrame &frame) {
 }
 
 namespace agi { class BackgroundRunner; }
-std::unique_ptr<VideoProvider> CreateYUV4MPEGVideoProvider(agi::fs::path const& path, std::string const&, agi::BackgroundRunner *) {
-	return agi::make_unique<YUV4MPEGVideoProvider>(path);
+std::unique_ptr<VideoProvider> CreateYUV4MPEGVideoProvider(agi::fs::path const& path, std::string_view, agi::BackgroundRunner *) {
+	return std::make_unique<YUV4MPEGVideoProvider>(path);
 }

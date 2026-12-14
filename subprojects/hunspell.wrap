@@ -1,0 +1,9 @@
+[wrap-git]
+directory = hunspell
+url = https://github.com/hunspell/hunspell.git
+revision = v1.7.2
+depth = 1
+patch_directory = hunspell
+
+[provide]
+hunspell = hunspell_dep

@@ -22,6 +22,7 @@
 
 #include "ass_dialogue.h"
 #include "ass_file.h"
+#include "base_grid.h"
 #include "compat.h"
 #include "include/aegisub/context.h"
 #include "libresrc/libresrc.h"
@@ -31,30 +32,66 @@
 #include "video_display.h"
 
 #include <libaegisub/format.h>
-#include <libaegisub/make_unique.h>
 
 #include <algorithm>
-#include <boost/range/algorithm/binary_search.hpp>
+#include <limits>
 
 #include <wx/toolbar.h>
+
+#include "visual_tool_drag_selection.h"
 
 static const DraggableFeatureType DRAG_ORIGIN = DRAG_BIG_TRIANGLE;
 static const DraggableFeatureType DRAG_START = DRAG_BIG_SQUARE;
 static const DraggableFeatureType DRAG_END = DRAG_BIG_CIRCLE;
 
-#define ICON(name) (OPT_GET("App/Toolbar Icon Size")->GetInt() == 16 ? GETIMAGE(name ## _16) : GETIMAGE(name ## _24))
+#define ICON(name) ( \
+	OPT_GET("App/Toolbar Icon Size")->GetInt() >= 64 ? GETIMAGE(name##_64) : \
+	OPT_GET("App/Toolbar Icon Size")->GetInt() >= 48 ? GETIMAGE(name##_48) : \
+	OPT_GET("App/Toolbar Icon Size")->GetInt() >= 32 ? GETIMAGE(name##_32) : \
+	OPT_GET("App/Toolbar Icon Size")->GetInt() >= 24 ? GETIMAGE(name##_24) : \
+	GETIMAGE(name##_16) \
+)
 
 VisualToolDrag::VisualToolDrag(VideoDisplay *parent, agi::Context *context)
 : VisualTool<VisualToolDragDraggableFeature>(parent, context)
 {
-	connections.push_back(c->selectionController->AddSelectionListener(&VisualToolDrag::OnSelectedSetChanged, this));
+	// 从选项恢复辅助工具（\move/\pos 转换）状态
+	button_is_move = OPT_GET("Tool/Visual/Drag/Convert To Move")->GetBool();
 	auto const& sel_set = c->selectionController->GetSelectedSet();
-	selection.insert(begin(selection), begin(sel_set), end(sel_set));
+	selection.insert(begin(sel_set), end(sel_set));
+}
+
+VisualToolDrag::Feature *VisualToolDrag::GetFeatureAt(Vector2D const& mouse_pos) {
+	int max_layer = std::numeric_limits<int>::min();
+	Feature *result = nullptr;
+	for (auto& feature : features) {
+		ScopedClamp clamp(feature, ClampToVideo(feature.pos, GetAnchorMargin(feature.type, feature.size)));
+		bool over = feature.IsMouseOver(mouse_pos);
+		if (over && feature.layer >= max_layer) {
+			result = &feature;
+			max_layer = feature.layer;
+		}
+	}
+	return result;
+}
+
+bool VisualToolDrag::IsLineSelected(AssDialogue *line) const {
+	return line && selection.find(line) != selection.end();
+}
+
+void VisualToolDrag::SetSelectedFeaturesForClickedFeature(Feature *feature) {
+	sel_features.clear();
+	visual_tool_drag_detail::CollectGroupedDragSelection(features, feature,
+		[this](AssDialogue *line) { return IsLineSelected(line); },
+		[this](Feature& candidate) { sel_features.insert(&candidate); });
 }
 
 void VisualToolDrag::SetToolbar(wxToolBar *tb) {
 	toolbar = tb;
-	toolbar->AddTool(-1, _("Toggle between \\move and \\pos"), ICON(visual_move_conv_move));
+	toolbar->AddSeparator();
+	toolbar->AddTool(-1, _("Toggle between \\move and \\pos"),
+		button_is_move ? ICON(visual_move_conv_move) : ICON(visual_move_conv_pos),
+		_("Toggle between \\move and \\pos"));
 	toolbar->Realize();
 	toolbar->Show(true);
 
@@ -74,6 +111,8 @@ void VisualToolDrag::UpdateToggleButtons() {
 	toolbar->SetToolNormalBitmap(toolbar->GetToolByPos(1)->GetId(),
 		to_move ? ICON(visual_move_conv_move) : ICON(visual_move_conv_pos));
 	button_is_move = to_move;
+	// 保存辅助工具（\move/\pos 转换）状态，跨工具切换保留
+	OPT_SET("Tool/Visual/Drag/Convert To Move")->SetBool(button_is_move);
 }
 
 void VisualToolDrag::OnSubTool(wxCommandEvent &) {
@@ -99,14 +138,38 @@ void VisualToolDrag::OnSubTool(wxCommandEvent &) {
 	Commit();
 	OnFileChanged();
 	UpdateToggleButtons();
+
+	// 本工具无键盘绘制流程，点击 \move/\pos 切换按钮后焦点会落在按钮上，
+	// 交还字幕网格使方向键继续跳行
+	if (c->subsGrid)
+		c->subsGrid->SetFocus();
 }
 
 void VisualToolDrag::OnLineChanged() {
 	UpdateToggleButtons();
 }
 
+void VisualToolDrag::OnMouseEvent(wxMouseEvent &event) {
+	if (event.LeftDown() && !event.CmdDown()) {
+		if (Feature *feature = GetFeatureAt(event.GetPosition()); feature) {
+			if (IsLineSelected(feature->line))
+				SetSelectedFeaturesForClickedFeature(feature);
+			else
+				// 点击的特征所在行不在选择集中，清除残留的 sel_features，
+				// 防止基类 SetSelection(active_feature, !ctrl_down) 中
+				// ctrl 未按下时不清除旧选择集导致拖拽行为异常
+				sel_features.clear();
+		}
+	}
+
+	VisualTool<Feature>::OnMouseEvent(event);
+}
+
 void VisualToolDrag::OnFileChanged() {
-	/// @todo it should be possible to preserve the selection in some cases
+	// 重建前提取选中集与主特征的身份键，行未删除时用于恢复选择，
+	// 行唯一 Id 跨提交与撤销快照稳定，撤销等行对象整体替换场景同样可匹配
+	auto [identities, primary_identity] = visual_tool_drag_detail::CollectDragSelectionIdentity(primary, sel_features);
+
 	features.clear();
 	sel_features.clear();
 	primary = nullptr;
@@ -116,6 +179,10 @@ void VisualToolDrag::OnFileChanged() {
 		if (IsDisplayed(&diag))
 			MakeFeatures(&diag);
 	}
+
+	// 按 (行 Id, 特征类型) 回填选择状态，
+	// 行被删或不再显示时匹配自然失败，退化为清空选择的旧行为
+	visual_tool_drag_detail::RestoreDragSelection(features, identities, primary_identity, sel_features, primary);
 
 	UpdateToggleButtons();
 }
@@ -148,63 +215,50 @@ void VisualToolDrag::OnFrameChanged() {
 	}
 }
 
-template<class C, class T> static bool line_not_present(C const& set, T const& it) {
-	return std::none_of(set.begin(), set.end(), [&](typename C::value_type const& cmp) {
-		return cmp->line == it->line;
-	});
-}
-
-void VisualToolDrag::OnSelectedSetChanged() {
+void VisualToolDrag::OnSelectionChanged() {
 	auto const& new_sel_set = c->selectionController->GetSelectedSet();
-	std::vector<AssDialogue *> new_sel(begin(new_sel_set), end(new_sel_set));
+	selection = new_sel_set;
 
-	bool any_changed = false;
-	for (auto it = features.begin(); it != features.end(); ) {
-		bool was_selected = boost::binary_search(selection, it->line);
-		bool is_selected = boost::binary_search(new_sel, it->line);
-		if (was_selected && !is_selected) {
-			sel_features.erase(&*it++);
-			any_changed = true;
-		}
-		else {
-			if (is_selected && !was_selected && it->type == DRAG_START && line_not_present(sel_features, it)) {
-				sel_features.insert(&*it);
-				any_changed = true;
-			}
-			++it;
-		}
+	sel_features.clear();
+	for (auto& feature : features) {
+		if (feature.type == DRAG_START && IsLineSelected(feature.line))
+			sel_features.insert(&feature);
 	}
 
-	if (any_changed)
-		parent->Render();
-	selection = std::move(new_sel);
+	parent->Render();
 }
 
 void VisualToolDrag::Draw() {
 	DrawAllFeatures();
 
-	// Load colors from options
-	wxColour line_color = to_wx(line_color_primary_opt->GetColor());
-
 	// Draw connecting lines
 	for (auto& feature : features) {
 		if (feature.type == DRAG_START) continue;
 
+		// 多行同屏时连接线使用按行区分的颜色
+		wxColour line_color = GetPerLineColor(feature.line);
+
 		Feature *p2 = &feature;
 		Feature *p1 = feature.parent;
+
+		// 连接线两端使用夹持后的位置，确保越界时线段仍连接到预览区边缘的锚点
+		int m1 = GetAnchorMargin(p1->type, p1->size);
+		int m2 = GetAnchorMargin(p2->type, p2->size);
+		Vector2D clamped_p1 = ClampToVideo(p1->pos, m1);
+		Vector2D clamped_p2 = ClampToVideo(p2->pos, m2);
 
 		// Move end marker has an arrow; origin doesn't
 		bool has_arrow = p2->type == DRAG_END;
 		int arrow_len = has_arrow ? 10 : 0;
 
 		// Don't show the connecting line if the features are very close
-		Vector2D direction = p2->pos - p1->pos;
+		Vector2D direction = clamped_p2 - clamped_p1;
 		if (direction.SquareLen() < (20 + arrow_len) * (20 + arrow_len)) continue;
 
 		direction = direction.Unit();
 		// Get the start and end points of the line
-		Vector2D start = p1->pos + direction * 10;
-		Vector2D end = p2->pos - direction * (10 + arrow_len);
+		Vector2D start = clamped_p1 + direction * 10;
+		Vector2D end = clamped_p2 - direction * (10 + arrow_len);
 
 		if (has_arrow) {
 			gl.SetLineColour(line_color, 0.8f, 2);
@@ -232,13 +286,13 @@ void VisualToolDrag::MakeFeatures(AssDialogue *diag, feature_list::iterator pos)
 	Vector2D p1 = FromScriptCoords(GetLinePosition(diag));
 
 	// Create \pos feature
-	auto feat = agi::make_unique<Feature>();
+	auto feat = std::make_unique<Feature>();
 	auto parent = feat.get();
 	feat->pos = p1;
 	feat->type = DRAG_START;
 	feat->line = diag;
 
-	if (boost::binary_search(selection, diag))
+	if (selection.find(diag) != selection.end())
 		sel_features.insert(feat.get());
 	features.insert(pos, *feat.release());
 
@@ -247,7 +301,7 @@ void VisualToolDrag::MakeFeatures(AssDialogue *diag, feature_list::iterator pos)
 
 	// Create move destination feature
 	if (GetLineMove(diag, p1, p2, t1, t2)) {
-		feat = agi::make_unique<Feature>();
+		feat = std::make_unique<Feature>();
 		feat->pos = FromScriptCoords(p2);
 		feat->layer = 1;
 		feat->type = DRAG_END;
@@ -263,7 +317,7 @@ void VisualToolDrag::MakeFeatures(AssDialogue *diag, feature_list::iterator pos)
 
 	// Create org feature
 	if (Vector2D org = GetLineOrigin(diag)) {
-		feat = agi::make_unique<Feature>();
+		feat = std::make_unique<Feature>();
 		feat->pos = FromScriptCoords(org);
 		feat->layer = -1;
 		feat->type = DRAG_ORIGIN;

@@ -23,6 +23,7 @@
 
 #include "include/aegisub/context.h"
 #include "include/aegisub/hotkey.h"
+#include "libaegisub/unicode.h"
 
 #include "ass_dialogue.h"
 #include "ass_file.h"
@@ -32,15 +33,13 @@
 #include "help_button.h"
 #include "libresrc/libresrc.h"
 #include "options.h"
+#include "theme.h"
 #include "persist_location.h"
 #include "project.h"
 #include "subs_edit_ctrl.h"
 #include "selection_controller.h"
 #include "video_controller.h"
 
-#include <libaegisub/make_unique.h>
-
-#include <boost/algorithm/string/classification.hpp>
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/replace.hpp>
 
@@ -48,8 +47,14 @@
 #include <wx/msgdlg.h>
 #include <wx/sizer.h>
 #include <wx/settings.h>
+#include <wx/statbox.h>
 #include <wx/stattext.h>
 #include <wx/stc/stc.h>
+
+// wxWidgets 3.1 兼容: wxSTC_KEYMOD_SHIFT 宏定义
+#ifndef wxSTC_KEYMOD_SHIFT
+#define wxSTC_KEYMOD_SHIFT wxSTC_SCMOD_SHIFT
+#endif
 
 static void add_hotkey(wxSizer *sizer, wxWindow *parent, const char *command, wxString const& text) {
 	sizer->Add(new wxStaticText(parent, -1, text));
@@ -58,7 +63,7 @@ static void add_hotkey(wxSizer *sizer, wxWindow *parent, const char *command, wx
 
 // Skip over override blocks, comments, and whitespace between blocks
 static bool bad_block(std::unique_ptr<AssDialogueBlock> &block) {
-	bool is_whitespace = boost::all(block->GetText(), boost::is_space());
+	bool is_whitespace = agi::unicode::is_whitespace(block->GetText());
 	return block->GetType() != AssBlockType::PLAIN || (is_whitespace && OPT_GET("Tool/Translation Assistant/Skip Whitespace")->GetBool());
 }
 
@@ -70,91 +75,96 @@ DialogTranslation::DialogTranslation(agi::Context *c)
 , active_line(c->selectionController->GetActiveLine())
 , line_count(c->ass->Events.size())
 {
-	SetIcon(GETICON(translation_toolbutton_16));
+	SetIcons(GETICONS(translation_toolbutton));
+
+	const int pad = FromDIP(8);
+	const int half_pad = FromDIP(4);
 
 	wxSizer *main_sizer = new wxBoxSizer(wxVERTICAL);
 
 	wxSizer *translation_sizer = new wxBoxSizer(wxVERTICAL);
 	{
-		wxSizer *original_box = new wxStaticBoxSizer(wxVERTICAL, this, _("Original"));
+		wxStaticBoxSizer *original_box = new wxStaticBoxSizer(wxVERTICAL, this, _("Original"));
 
-		line_number_display = new wxStaticText(this, -1, "");
-		original_box->Add(line_number_display, 0, wxBOTTOM, 5);
+		line_number_display = new wxStaticText(original_box->GetStaticBox(), -1, "");
+		original_box->Add(line_number_display, 0, wxLEFT | wxTOP, half_pad);
 
-		original_text = new wxStyledTextCtrl(this, -1, wxDefaultPosition, wxSize(320, 80));
+		original_text = new wxStyledTextCtrl(original_box->GetStaticBox(), -1, wxDefaultPosition, FromDIP(wxSize(420, 100)));
 		original_text->SetWrapMode(wxSTC_WRAP_WORD);
 		original_text->SetMarginWidth(1, 0);
-		original_text->StyleSetForeground(1, wxColour(10, 60, 200));
+		original_text->StyleSetForeground(1, IsDarkMode() ? wxColour(80, 130, 255) : wxColour(10, 60, 200));
 		original_text->SetReadOnly(true);
-		original_box->Add(original_text, 1, wxEXPAND, 0);
+		original_box->Add(original_text, 1, wxEXPAND | wxALL, half_pad);
 
 		translation_sizer->Add(original_box, 1, wxEXPAND, 0);
 	}
 
 	{
-		translated_text = new SubsTextEditCtrl(this, wxSize(320, 80), 0, nullptr);
+		wxStaticBoxSizer *translated_box = new wxStaticBoxSizer(wxVERTICAL, this, _("Translation"));
+
+		translated_text = new SubsTextEditCtrl(translated_box->GetStaticBox(), FromDIP(wxSize(420, 100)), 0, nullptr);
 		translated_text->SetWrapMode(wxSTC_WRAP_WORD);
 		translated_text->SetMarginWidth(1, 0);
 		translated_text->SetFocus();
 		translated_text->Bind(wxEVT_CHAR_HOOK, &DialogTranslation::OnKeyDown, this);
-		translated_text->CmdKeyAssign(wxSTC_KEY_RETURN, wxSTC_SCMOD_SHIFT, wxSTC_CMD_NEWLINE);
+		translated_text->CmdKeyAssign(wxSTC_KEY_RETURN, wxSTC_KEYMOD_SHIFT, wxSTC_CMD_NEWLINE);
 
-		wxSizer *translated_box = new wxStaticBoxSizer(wxVERTICAL, this, _("Translation"));
-		translated_box->Add(translated_text, 1, wxEXPAND, 0);
-		translation_sizer->Add(translated_box, 1, wxTOP|wxEXPAND, 5);
+		translated_box->Add(translated_text, 1, wxEXPAND | wxALL, half_pad);
+		translation_sizer->Add(translated_box, 1, wxTOP | wxEXPAND, pad);
 	}
-	main_sizer->Add(translation_sizer, 1, wxALL | wxEXPAND, 5);
+	main_sizer->Add(translation_sizer, 1, wxALL | wxEXPAND, pad);
 
 	wxSizer *right_box = new wxBoxSizer(wxHORIZONTAL);
 	{
-		wxSizer *hotkey_box = new wxStaticBoxSizer(wxVERTICAL, this, _("Keys"));
+		wxStaticBoxSizer *hotkey_sizer = new wxStaticBoxSizer(wxVERTICAL, this, _("Keys"));
+		wxWindow *hotkey_sizer_box = hotkey_sizer->GetStaticBox();
 
-		wxSizer *hotkey_grid = new wxGridSizer(2, 0, 5);
-		add_hotkey(hotkey_grid, this, "tool/translation_assistant/commit", _("Accept changes"));
-		add_hotkey(hotkey_grid, this, "tool/translation_assistant/preview", _("Preview changes"));
-		add_hotkey(hotkey_grid, this, "tool/translation_assistant/prev", _("Previous line"));
-		add_hotkey(hotkey_grid, this, "tool/translation_assistant/next", _("Next line"));
-		add_hotkey(hotkey_grid, this, "tool/translation_assistant/insert_original", _("Insert original"));
-		add_hotkey(hotkey_grid, this, "video/play/line", _("Play video"));
-		add_hotkey(hotkey_grid, this, "audio/play/selection", _("Play audio"));
-		add_hotkey(hotkey_grid, this, "edit/line/delete", _("Delete line"));
-		hotkey_box->Add(hotkey_grid, 0, wxEXPAND, 0);
+		wxSizer *hotkey_grid = new wxFlexGridSizer(2, FromDIP(4), FromDIP(8));
+		add_hotkey(hotkey_grid, hotkey_sizer_box, "tool/translation_assistant/commit", _("Accept changes"));
+		add_hotkey(hotkey_grid, hotkey_sizer_box, "tool/translation_assistant/preview", _("Preview changes"));
+		add_hotkey(hotkey_grid, hotkey_sizer_box, "tool/translation_assistant/prev", _("Previous line"));
+		add_hotkey(hotkey_grid, hotkey_sizer_box, "tool/translation_assistant/next", _("Next line"));
+		add_hotkey(hotkey_grid, hotkey_sizer_box, "tool/translation_assistant/insert_original", _("Insert original"));
+		add_hotkey(hotkey_grid, hotkey_sizer_box, "video/play/line", _("Play video"));
+		add_hotkey(hotkey_grid, hotkey_sizer_box, "audio/play/selection", _("Play audio"));
+		add_hotkey(hotkey_grid, hotkey_sizer_box, "edit/line/delete", _("Delete line"));
+		hotkey_sizer->Add(hotkey_grid, 0, wxEXPAND | wxALL, half_pad);
 
-		seek_video = new wxCheckBox(this, -1, _("Enable &preview"));
+		seek_video = new wxCheckBox(hotkey_sizer_box, -1, _("Enable &preview"));
 		seek_video->SetValue(true);
-		hotkey_box->Add(seek_video, 0, wxTOP, 5);
+		hotkey_sizer->Add(seek_video, 0, wxLEFT | wxBOTTOM, half_pad);
 
-		right_box->Add(hotkey_box, 1, wxRIGHT | wxEXPAND, 5);
+		right_box->Add(hotkey_sizer, 1, wxRIGHT | wxEXPAND, pad);
 	}
 
 	{
 		wxStaticBoxSizer *actions_box = new wxStaticBoxSizer(wxVERTICAL, this, _("Actions"));
 
-		wxButton *play_audio = new wxButton(this, -1, _("Play &Audio"));
+		wxButton *play_audio = new wxButton(actions_box->GetStaticBox(), -1, _("Play &Audio"));
 		play_audio->Enable(!!c->project->AudioProvider());
 		play_audio->Bind(wxEVT_BUTTON, &DialogTranslation::OnPlayAudioButton, this);
-		actions_box->Add(play_audio, 0, wxALL, 5);
+		actions_box->Add(play_audio, 0, wxALL, half_pad);
 
-		wxButton *play_video = new wxButton(this, -1, _("Play &Video"));
+		wxButton *play_video = new wxButton(actions_box->GetStaticBox(), -1, _("Play &Video"));
 		play_video->Enable(!!c->project->VideoProvider());
 		play_video->Bind(wxEVT_BUTTON, &DialogTranslation::OnPlayVideoButton, this);
-		actions_box->Add(play_video, 0, wxLEFT | wxRIGHT | wxBOTTOM, 5);
+		actions_box->Add(play_video, 0, wxLEFT | wxRIGHT | wxBOTTOM, half_pad);
 
-		right_box->Add(actions_box, 0);
+		right_box->Add(actions_box, 0, wxEXPAND);
 	}
-	main_sizer->Add(right_box, 0, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, 5);
+	main_sizer->Add(right_box, 0, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, pad);
 
 	{
 		auto standard_buttons = new wxStdDialogButtonSizer();
 		standard_buttons->AddButton(new wxButton(this, wxID_CANCEL));
 		standard_buttons->AddButton(new HelpButton(this, "Translation Assistant"));
 		standard_buttons->Realize();
-		main_sizer->Add(standard_buttons, 0, wxALIGN_RIGHT | wxLEFT | wxBOTTOM | wxRIGHT, 5);
+		main_sizer->Add(standard_buttons, 0, wxALIGN_RIGHT | wxLEFT | wxBOTTOM | wxRIGHT, pad);
 	}
 
 	SetSizerAndFit(main_sizer);
 
-	persist = agi::make_unique<PersistLocation>(this, "Tool/Translation Assistant");
+	persist = std::make_unique<PersistLocation>(this, "Tool/Translation Assistant");
 
 	Bind(wxEVT_KEY_DOWN, &DialogTranslation::OnKeyDown, this);
 
@@ -194,44 +204,75 @@ void DialogTranslation::OnExternalCommit(int commit_type) {
 
 bool DialogTranslation::NextBlock() {
 	switching_lines = true;
-	do {
-		if (cur_block == blocks.size() - 1) {
-			c->selectionController->NextLine();
-			AssDialogue *new_line = c->selectionController->GetActiveLine();
-			if (active_line == new_line || !new_line) return false;
 
-			active_line = new_line;
-			blocks = active_line->ParseTags();
-			cur_block = 0;
+	// 先在当前行的后续 block 中查找
+	for (size_t next = cur_block + 1; next < blocks.size(); ++next) {
+		if (!bad_block(blocks[next])) {
+			cur_block = next;
+			switching_lines = false;
+			UpdateDisplay();
+			return true;
 		}
-		else
-			++cur_block;
-	} while (bad_block(blocks[cur_block]));
-	switching_lines = false;
+	}
 
-	UpdateDisplay();
-	return true;
+	// 直接遍历后续行，避免逐行调用 selectionController->NextLine() 产生大量 UI 副作用
+	// （对全挂图字幕文件，逐行触发 listener 会导致编辑框/网格/视频高频更新甚至崩溃）
+	auto it = c->ass->iterator_to(*active_line);
+	for (++it; it != c->ass->Events.end(); ++it) {
+		auto line_blocks = it->ParseTags();
+		for (size_t j = 0; j < line_blocks.size(); ++j) {
+			if (!bad_block(line_blocks[j])) {
+				active_line = &*it;
+				blocks = std::move(line_blocks);
+				cur_block = j;
+				// 找到目标后一次性更新 selection，仅触发一次 listener
+				c->selectionController->SetSelectionAndActive({active_line}, active_line);
+				switching_lines = false;
+				UpdateDisplay();
+				return true;
+			}
+		}
+	}
+
+	switching_lines = false;
+	return false;
 }
 
 bool DialogTranslation::PrevBlock() {
 	switching_lines = true;
-	do {
-		if (cur_block == 0) {
-			c->selectionController->PrevLine();
-			AssDialogue *new_line = c->selectionController->GetActiveLine();
-			if (active_line == new_line || !new_line) return false;
 
-			active_line = new_line;
-			blocks = active_line->ParseTags();
-			cur_block = blocks.size() - 1;
+	// 先在当前行的前序 block 中查找
+	for (size_t prev = cur_block; prev > 0; ) {
+		--prev;
+		if (!bad_block(blocks[prev])) {
+			cur_block = prev;
+			switching_lines = false;
+			UpdateDisplay();
+			return true;
 		}
-		else
-			--cur_block;
-	} while (bad_block(blocks[cur_block]));
-	switching_lines = false;
+	}
 
-	UpdateDisplay();
-	return true;
+	// 直接遍历前序行
+	auto it = c->ass->iterator_to(*active_line);
+	while (it != c->ass->Events.begin()) {
+		--it;
+		auto line_blocks = it->ParseTags();
+		for (size_t j = line_blocks.size(); j > 0; ) {
+			--j;
+			if (!bad_block(line_blocks[j])) {
+				active_line = &*it;
+				blocks = std::move(line_blocks);
+				cur_block = j;
+				c->selectionController->SetSelectionAndActive({active_line}, active_line);
+				switching_lines = false;
+				UpdateDisplay();
+				return true;
+			}
+		}
+	}
+
+	switching_lines = false;
+	return false;
 }
 
 void DialogTranslation::UpdateDisplay() {
@@ -246,7 +287,7 @@ void DialogTranslation::UpdateDisplay() {
 			int initial_pos = original_text->GetLength();
 			original_text->AppendTextRaw(block->GetText().c_str());
 			if (i == cur_block) {
-				original_text->StartStyling(initial_pos, 31);
+				original_text->StartStyling(initial_pos);
 				original_text->SetStyling(block->GetText().size(), 1);
 			}
 		}

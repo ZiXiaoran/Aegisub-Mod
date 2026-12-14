@@ -47,7 +47,7 @@ std::vector<std::string> TranStationSubtitleFormat::GetWriteWildcards() const {
 	return {"transtation.txt"};
 }
 
-void TranStationSubtitleFormat::WriteFile(const AssFile *src, agi::fs::path const& filename, agi::vfr::Framerate const& vfps, std::string const& encoding) const {
+void TranStationSubtitleFormat::WriteFile(const AssFile *src, agi::fs::path const& filename, agi::vfr::Framerate const& vfps, const char *encoding) const {
 	auto fps = AskForFPS(false, true, vfps);
 	if (!fps.IsLoaded()) return;
 
@@ -61,7 +61,7 @@ void TranStationSubtitleFormat::WriteFile(const AssFile *src, agi::fs::path cons
 	ConvertNewlines(copy, "\r\n");
 
 	agi::SmpteFormatter ft(fps);
-	TextFileWriter file(filename, encoding);
+	TextFileWriter file(filename, encoding, false);
 	const AssDialogue *prev = nullptr;
 	for (auto const& cur : copy.Events) {
 		if (prev) {

@@ -27,26 +27,109 @@
 //
 // Aegisub Project http://www.aegisub.org/
 
+#include <future>
 #include <memory>
 #include <string>
 #include <wx/dialog.h>
+#include <wx/panel.h>
+#include <wx/popupwin.h>
+#include <wx/timer.h>
+#include "ini.h"
 
 class AssStyle;
 class AssStyleStorage;
 class PersistLocation;
 class SubtitlesPreview;
 class wxArrayString;
+class wxButton;
 class wxCheckBox;
 class wxChildFocusEvent;
-class wxComboBox;
 class wxCommandEvent;
+class wxFocusEvent;
+class wxKeyEvent;
+class wxMouseEvent;
+class wxMoveEvent;
 class wxRadioBox;
 class wxSpinCtrl;
 class wxTextCtrl;
 class wxThreadEvent;
 class wxWindow;
+class FontPreviewListBox;
 namespace agi { struct Context; struct Color; }
 template<typename T> class ValueEvent;
+
+class FontSelectionPopupWindow;
+
+/// @class FontSelectionControl
+/// @brief 样式编辑器使用的字体选择控件，支持输入过滤与弹出预览列表
+class FontSelectionControl final : public wxPanel {
+public:
+	FontSelectionControl(wxWindow *parent, wxWindowID id, const wxString &value,
+		const wxPoint &pos, const wxSize &size, long style = 0);
+	~FontSelectionControl();
+
+	/// @brief 设置可选字体列表
+	void SetFontList(const wxArrayString &fonts);
+	/// @brief 清空字体列表
+	void Clear();
+	void Freeze() {}
+	void Thaw() {}
+
+	/// @brief 获取当前输入的字体名称
+	wxString GetValue() const;
+	/// @brief 设置字体名称
+	void SetValue(const wxString &value);
+	long GetInsertionPoint() const;
+	void SetInsertionPoint(long pos);
+	/// @brief 弹出过滤后的字体列表
+	void Popup();
+	/// @brief 弹出全部字体列表
+	void PopupAll();
+	/// @brief 关闭弹出列表
+	void Dismiss();
+	/// @brief 弹出列表是否可见
+	bool HasPopup() const;
+	/// @brief 确认弹出列表中的当前选中项
+	void AcceptPopupSelection();
+	/// @brief 移动弹出列表选中项
+	void MovePopupSelection(int delta);
+	/// @brief 让弹出列表跟随本控件所在窗口重新定位
+	void RepositionPopup();
+	void SelectAllText();
+	wxTextCtrl *GetTextCtrl() const;
+	/// @brief 设置控件整体高度，使其与相邻控件对齐
+	void SetControlHeight(int height);
+
+private:
+	friend class FontSelectionPopupWindow;
+
+	wxTextCtrl *textCtrl_;
+	wxButton *dropButton_;
+	FontSelectionPopupWindow *popup_;
+	wxArrayString allFonts_;
+	wxArrayString filteredFonts_;
+	bool suppressTextEvent_ = false;
+	/// 合并高频预览刷新：连续滚动/按键时最多每 50ms 刷新一次预览
+	wxTimer previewTimer_;
+
+	void UpdateFilteredFonts(bool show_popup);
+	void EmitEvent(wxEventType type, const wxString &value = wxString());
+	void OnText(wxCommandEvent &event);
+	void OnTextEnter(wxCommandEvent &event);
+	void OnButton(wxCommandEvent &event);
+	void OnKillFocus(wxFocusEvent &event);
+	void OnTextKeyDown(wxKeyEvent &event);
+	/// @brief 滚轮切换字体（上 = 前一个，下 = 后一个）
+	void OnWheel(wxMouseEvent &event);
+	/// @brief 按字体列表顺序切换 delta 个字体，并立刻提交以便刷新预览
+	void CycleFont(int delta);
+	/// @brief 把当前高亮项写进文本框并刷新预览（"选到哪个就预览哪个"）
+	void PreviewSelected();
+	/// @brief 预约一次预览刷新（合并高频触发）
+	void SchedulePreviewRefresh();
+	/// @brief 合并后的预览刷新回调
+	void OnPreviewTimer(wxTimerEvent &event);
+};
 
 class DialogStyleEditor final : public wxDialog {
 	agi::Context *c;
@@ -70,14 +153,17 @@ class DialogStyleEditor final : public wxDialog {
 	AssStyleStorage *store;
 
 	wxTextCtrl *StyleName;
-	wxComboBox *FontName;
+	FontSelectionControl *FontName;
+	wxArrayString fontList_; ///< 完整字体列表，用于子串过滤
+	std::shared_future<wxArrayString> deferredFontList_; ///< 样式管理器异步枚举中的字体列表
+	wxTimer fontListTimer_; ///< 轮询异步字体枚举结果，避免模态对话框内同步阻塞
 	wxCheckBox *BoxBold;
 	wxCheckBox *BoxItalic;
 	wxCheckBox *BoxUnderline;
 	wxCheckBox *BoxStrikeout;
-	wxSpinCtrl *margin[3];
+	wxSpinCtrl *margin[3]{};
 	wxRadioBox *Alignment;
-	wxCheckBox *OutlineType;
+	wxComboBox *OutlineType;
 	wxComboBox *Encoding;
 	wxTextCtrl *PreviewText;
 	SubtitlesPreview *SubsPreview;
@@ -85,10 +171,15 @@ class DialogStyleEditor final : public wxDialog {
 	void SetBitmapColor(int n,wxColour color);
 	int AlignToControl(int n);
 	int ControlToAlign(int n);
+	int BorderStyleToControl(int n);
+	int ControlToBorderStyle(int n);
+	void StartDeferredFontListLoad();
 	void UpdateWorkStyle();
 
 	void OnChildFocus(wxChildFocusEvent &event);
 	void OnCommandPreviewUpdate(wxCommandEvent &event);
+	void OnDeferredFontListTimer(wxTimerEvent &event);
+	void OnFontNameText(wxCommandEvent &event);
 
 	void OnPreviewTextChange(wxCommandEvent &event);
 	void OnPreviewColourChange(ValueEvent<agi::Color> &event);
@@ -101,7 +192,9 @@ class DialogStyleEditor final : public wxDialog {
 	void OnSetColor(ValueEvent<agi::Color>& evt);
 
 public:
-	DialogStyleEditor(wxWindow *parent, AssStyle *style, agi::Context *c, AssStyleStorage *store, std::string const& new_name, wxArrayString const& font_list);
+	DialogStyleEditor(wxWindow *parent, AssStyle *style, agi::Context *c, AssStyleStorage *store,
+		std::string const& new_name, wxArrayString const& font_list,
+		std::shared_future<wxArrayString> deferred_font_list = {});
 	~DialogStyleEditor();
 
 	std::string GetStyleName() const;

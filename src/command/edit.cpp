@@ -36,6 +36,10 @@
 #include "../ass_karaoke.h"
 #include "../ass_style.h"
 #include "../compat.h"
+#include "../dialog_font_chooser.h"
+#include "../dialog_style_editor.h"
+#include <wx/fontenum.h>
+#include <wx/spinctrl.h>
 #include "../dialog_search_replace.h"
 #include "../dialogs.h"
 #include "../format.h"
@@ -46,13 +50,15 @@
 #include "../project.h"
 #include "../selection_controller.h"
 #include "../subs_controller.h"
+#include "../subtitles_provider_csri.h"
 #include "../text_selection_controller.h"
 #include "../utils.h"
 #include "../video_controller.h"
 
 #include <libaegisub/address_of_adaptor.h>
+#include <libaegisub/ass/karaoke.h>
 #include <libaegisub/of_type_adaptor.h>
-#include <libaegisub/make_unique.h>
+#include <libaegisub/string.h>
 
 #include <algorithm>
 #include <boost/algorithm/string.hpp>
@@ -70,6 +76,65 @@
 #include <wx/textentry.h>
 
 namespace {
+
+/// 字体选择对话框：字体名使用样式编辑器的 FontSelectionControl（可过滤 + 预览下拉），
+/// 另外附带字号与粗体/斜体/下划线/删除线选项，用于「fn」按钮的 \fn 等标签设置。
+static wxFont PickFontDialog(wxWindow *parent, wxFont const &initial) {
+	wxDialog dlg(parent, wxID_ANY, _("选择字体"), wxDefaultPosition, wxDefaultSize,
+	             wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
+
+	auto *outer = new wxBoxSizer(wxVERTICAL);
+	auto *grid = new wxFlexGridSizer(2, wxSize(8, 8));
+	grid->AddGrowableCol(1, 1);
+
+	grid->Add(new wxStaticText(&dlg, wxID_ANY, _("字体名称：")), 0, wxALIGN_CENTER_VERTICAL);
+	auto *face = new FontSelectionControl(&dlg, wxID_ANY, initial.GetFaceName(),
+	                                      wxDefaultPosition, dlg.FromDIP(wxSize(320, -1)));
+	{
+		wxArrayString faces = wxFontEnumerator::GetFacenames();
+		face->SetFontList(faces);
+	}
+	grid->Add(face, 1, wxEXPAND);
+
+	grid->Add(new wxStaticText(&dlg, wxID_ANY, _("大小：")), 0, wxALIGN_CENTER_VERTICAL);
+	auto *size = new wxSpinCtrl(&dlg, wxID_ANY, wxEmptyString, wxDefaultPosition,
+	                            dlg.FromDIP(wxSize(90, -1)), wxSP_ARROW_KEYS, 1, 1000,
+	                            initial.GetPointSize());
+	grid->Add(size, 0);
+
+	grid->Add(new wxStaticText(&dlg, wxID_ANY, _("效果：")), 0, wxALIGN_CENTER_VERTICAL);
+	auto *effects = new wxBoxSizer(wxHORIZONTAL);
+	auto *bold = new wxCheckBox(&dlg, wxID_ANY, _("粗体"));
+	auto *italic = new wxCheckBox(&dlg, wxID_ANY, _("斜体"));
+	auto *underline = new wxCheckBox(&dlg, wxID_ANY, _("下划线"));
+	auto *strikeout = new wxCheckBox(&dlg, wxID_ANY, _("删除线"));
+	bold->SetValue(initial.GetWeight() == wxFONTWEIGHT_BOLD);
+	italic->SetValue(initial.GetStyle() == wxFONTSTYLE_ITALIC);
+	underline->SetValue(initial.GetUnderlined());
+	strikeout->SetValue(initial.GetStrikethrough());
+	effects->Add(bold, 0, wxRIGHT, 10);
+	effects->Add(italic, 0, wxRIGHT, 10);
+	effects->Add(underline, 0, wxRIGHT, 10);
+	effects->Add(strikeout, 0);
+	grid->Add(effects, 0);
+
+	outer->Add(grid, 1, wxEXPAND | wxALL, 10);
+	outer->Add(dlg.CreateStdDialogButtonSizer(wxOK | wxCANCEL), 0, wxEXPAND | wxALL, 10);
+
+	dlg.SetSizerAndFit(outer);
+	dlg.SetMinSize(dlg.GetSize());
+	if (dlg.ShowModal() != wxID_OK)
+		return wxNullFont;
+
+	wxFont font(initial);
+	font.SetFaceName(face->GetValue());
+	font.SetPointSize(size->GetValue());
+	font.SetWeight(bold->GetValue() ? wxFONTWEIGHT_BOLD : wxFONTWEIGHT_NORMAL);
+	font.SetStyle(italic->GetValue() ? wxFONTSTYLE_ITALIC : wxFONTSTYLE_NORMAL);
+	font.SetUnderlined(underline->GetValue());
+	font.SetStrikethrough(strikeout->GetValue());
+	return font;
+}
 	using namespace boost::adaptors;
 	using cmd::Command;
 
@@ -95,16 +160,16 @@ struct validate_sel_multiple : public Command {
 };
 
 template<typename String>
-AssDialogue *get_dialogue(String data) {
+std::unique_ptr<AssDialogue> get_dialogue(String data) {
 	boost::trim(data);
 	try {
 		// Try to interpret the line as an ASS line
-		return new AssDialogue(data);
+		return std::make_unique<AssDialogue>(data);
 	}
 	catch (...) {
 		// Line didn't parse correctly, assume it's plain text that
 		// should be pasted in the Text field only
-		auto d = new AssDialogue;
+		auto d = std::make_unique<AssDialogue>();
 		d->End = 0;
 		d->Text = data;
 		return d;
@@ -138,25 +203,25 @@ void paste_lines(agi::Context *c, bool paste_over, Paster&& paste_line) {
 	}
 }
 
-AssDialogue *paste_over(wxWindow *parent, std::vector<bool>& pasteOverOptions, AssDialogue *new_line, AssDialogue *old_line) {
+bool paste_over(wxWindow *parent, std::vector<bool>& pasteOverOptions, AssDialogue &new_line, AssDialogue &old_line) {
 	if (pasteOverOptions.empty()) {
-		if (!ShowPasteOverDialog(parent)) return nullptr;
+		if (!ShowPasteOverDialog(parent)) return false;
 		pasteOverOptions = OPT_GET("Tool/Paste Lines Over/Fields")->GetListBool();
 	}
 
-	if (pasteOverOptions[0])  old_line->Comment   = new_line->Comment;
-	if (pasteOverOptions[1])  old_line->Layer     = new_line->Layer;
-	if (pasteOverOptions[2])  old_line->Start     = new_line->Start;
-	if (pasteOverOptions[3])  old_line->End       = new_line->End;
-	if (pasteOverOptions[4])  old_line->Style     = new_line->Style;
-	if (pasteOverOptions[5])  old_line->Actor     = new_line->Actor;
-	if (pasteOverOptions[6])  old_line->Margin[0] = new_line->Margin[0];
-	if (pasteOverOptions[7])  old_line->Margin[1] = new_line->Margin[1];
-	if (pasteOverOptions[8])  old_line->Margin[2] = new_line->Margin[2];
-	if (pasteOverOptions[9])  old_line->Effect    = new_line->Effect;
-	if (pasteOverOptions[10]) old_line->Text      = new_line->Text;
+	if (pasteOverOptions[0])  old_line.Comment   = new_line.Comment;
+	if (pasteOverOptions[1])  old_line.Layer     = new_line.Layer;
+	if (pasteOverOptions[2])  old_line.Start     = new_line.Start;
+	if (pasteOverOptions[3])  old_line.End       = new_line.End;
+	if (pasteOverOptions[4])  old_line.Style     = new_line.Style;
+	if (pasteOverOptions[5])  old_line.Actor     = new_line.Actor;
+	if (pasteOverOptions[6])  old_line.Margin[0] = new_line.Margin[0];
+	if (pasteOverOptions[7])  old_line.Margin[1] = new_line.Margin[1];
+	if (pasteOverOptions[8])  old_line.Margin[2] = new_line.Margin[2];
+	if (pasteOverOptions[9])  old_line.Effect    = new_line.Effect;
+	if (pasteOverOptions[10]) old_line.Text      = new_line.Text;
 
-	return old_line;
+	return true;
 }
 
 struct parsed_line {
@@ -210,6 +275,64 @@ struct parsed_line {
 		return n - in_block;
 	}
 
+	/// @brief 查找给定光标位置所在的 \\t() 标签内部覆写块
+	/// @param ovr 当前覆写块
+	/// @param orig_pos 原始光标位置（行文本中的位置）
+	/// @return 若光标在 \\t() 内，返回内部覆写块指针；否则返回 nullptr
+	AssDialogueBlockOverride* find_transform_block(AssDialogueBlockOverride* ovr, int orig_pos) const {
+		std::string_view full_text = line->Text.get();
+		int text_len = static_cast<int>(full_text.size());
+		if (orig_pos <= 0 || orig_pos >= text_len) return nullptr;
+
+		// 向后搜索当前覆写块的 '{' 位置
+		int brace_start = -1;
+		for (int i = orig_pos; i >= 0; --i) {
+			if (full_text[i] == '{') { brace_start = i; break; }
+		}
+		if (brace_start < 0 || orig_pos <= brace_start) return nullptr;
+
+		// 从 '{' 后向前扫描，查找包含 orig_pos 的 \t() 区间
+		int t_index = 0;
+		for (int si = brace_start + 1; si < text_len && full_text[si] != '}'; ) {
+			if (full_text[si] == '\\' && si + 1 < text_len
+				&& full_text[si + 1] == 't'
+				&& si + 2 < text_len && full_text[si + 2] == '(')
+			{
+				si += 2; // 跳过 \t
+				int paren_start = si; // 指向 '('
+				int depth = 1;
+				++si;
+				while (si < text_len && depth > 0) {
+					if (full_text[si] == '(') ++depth;
+					else if (full_text[si] == ')') --depth;
+					if (depth > 0) ++si;
+				}
+				// orig_pos 在 (paren_start, si] 之间则位于此 \t() 内
+				if (orig_pos > paren_start && orig_pos <= si) {
+					int count = 0;
+					for (auto& tag : ovr->Tags) {
+						if (tag.Name == "\\t" && tag.IsValid()) {
+							if (count == t_index) {
+								for (auto& param : tag.Params) {
+									if (param.GetType() == VariableDataType::BLOCK && !param.omitted)
+										return param.Get<AssDialogueBlockOverride*>();
+								}
+								return nullptr;
+							}
+							++count;
+						}
+					}
+					return nullptr;
+				}
+				++t_index;
+				if (depth == 0 && si < text_len) ++si; // 跳过 ')'
+			} else {
+				++si;
+			}
+		}
+		return nullptr;
+	}
+
 	int set_tag(std::string const& tag, std::string const& value, int norm_pos, int orig_pos) {
 		int blockn = block_at_pos(norm_pos);
 
@@ -242,33 +365,43 @@ struct parsed_line {
 		std::string insert(tag + value);
 		int shift = insert.size();
 		if (plain || blockn < 0) {
-			line->Text = line->Text.get().substr(0, orig_pos) + "{" + insert + "}" + line->Text.get().substr(orig_pos);
+			std::string_view text = line->Text.get();
+			line->Text = agi::Str(text.substr(0, orig_pos), "{", insert, "}", text.substr(orig_pos));
 			shift += 2;
 			blocks = line->ParseTags();
 		}
 		else if (ovr) {
+			// 检测光标是否在 \t() 标签内部 (TypesettingTools/Aegisub#12)
+			AssDialogueBlockOverride* target_ovr = find_transform_block(ovr, orig_pos);
+			bool in_transform = (target_ovr != nullptr);
+			if (!target_ovr) target_ovr = ovr;
+
 			std::string alt;
 			if (tag == "\\c") alt = "\\1c";
 			// Remove old of same
 			bool found = false;
-			for (size_t i = 0; i < ovr->Tags.size(); i++) {
-				std::string const& name = ovr->Tags[i].Name;
+			for (size_t i = 0; i < target_ovr->Tags.size(); i++) {
+				std::string const& name = target_ovr->Tags[i].Name;
 				if (tag == name || alt == name) {
-					shift -= ((std::string)ovr->Tags[i]).size();
+					shift -= ((std::string)target_ovr->Tags[i]).size();
 					if (found) {
-						ovr->Tags.erase(ovr->Tags.begin() + i);
+						target_ovr->Tags.erase(target_ovr->Tags.begin() + i);
 						i--;
 					}
 					else {
-						ovr->Tags[i].Params[0].Set(value);
+						target_ovr->Tags[i].Params[0].Set(value);
 						found = true;
 					}
 				}
 			}
 			if (!found)
-				ovr->AddTag(insert);
+				target_ovr->AddTag(insert);
 
 			line->UpdateText(blocks);
+
+			// 在 \t() 内操作时返回 0，避免后续操作（如 alpha 通道）
+			// 的光标位置跳出变换标签范围
+			if (in_transform) shift = 0;
 		}
 		else
 			assert(false);
@@ -498,20 +631,27 @@ struct edit_font final : public Command {
 			if (!style)
 				style = &default_style;
 
-			return wxFont(
+			const int bold_val = line.get_value(blockn, (int)style->bold, "\\b");
+			wxFont f(
 				line.get_value(blockn, (int)style->fontsize, "\\fs"),
 				wxFONTFAMILY_DEFAULT,
 				line.get_value(blockn, style->italic, "\\i") ? wxFONTSTYLE_ITALIC : wxFONTSTYLE_NORMAL,
-				line.get_value(blockn, style->bold, "\\b") ? wxFONTWEIGHT_BOLD : wxFONTWEIGHT_NORMAL,
+				bold_val >= 100 ? (bold_val >= 700 ? wxFONTWEIGHT_BOLD : wxFONTWEIGHT_NORMAL) : (bold_val ? wxFONTWEIGHT_BOLD : wxFONTWEIGHT_NORMAL),
 				line.get_value(blockn, style->underline, "\\u"),
 				to_wx(line.get_value(blockn, style->font, "\\fn")));
+			// 设置数值字重（ASS \b 支持 100-900 数值）
+			if (bold_val >= 100)
+				f.SetNumericWeight(bold_val);
+			f.SetStrikethrough(line.get_value(blockn, style->strikeout, "\\s"));
+			return f;
 		};
 
-		const wxFont initial = font_for_line(active);
-		const wxFont font = wxGetFontFromUser(c->parent, initial);
-		if (!font.Ok() || font == initial) return;
+	
+	const wxFont initial = font_for_line(active);
+		const wxFont font = GetFontFromUser(c->parent, initial, {}, GetPreferredFontFaceListAsync());
+		if (!font.IsOk() || font == initial) return;
 
-		update_lines(c, _("set font"), [&](AssDialogue *line, int sel_start, int sel_end, int norm_sel_start, int norm_sel_end) {
+		update_lines(c, _("set font"), [&](AssDialogue *line, int sel_start, int, int norm_sel_start, int) {
 			parsed_line parsed(line);
 			const wxFont startfont = font_for_line(parsed);
 			int shift = 0;
@@ -523,12 +663,19 @@ struct edit_font final : public Command {
 				do_set_tag("\\fn", from_wx(font.GetFaceName()));
 			if (font.GetPointSize() != startfont.GetPointSize())
 				do_set_tag("\\fs", std::to_string(font.GetPointSize()));
-			if (font.GetWeight() != startfont.GetWeight())
-				do_set_tag("\\b", std::to_string(font.GetWeight() == wxFONTWEIGHT_BOLD));
+			// 仅写入布尔粗体值 b0/b1（不再回写数值字重）
+			{
+				const int new_b = font.GetNumericWeight() >= 700 ? 1 : 0;
+				const int start_b = startfont.GetNumericWeight() >= 700 ? 1 : 0;
+				if (new_b != start_b)
+					do_set_tag("\\b", std::to_string(new_b));
+			}
 			if (font.GetStyle() != startfont.GetStyle())
 				do_set_tag("\\i", std::to_string(font.GetStyle() == wxFONTSTYLE_ITALIC));
 			if (font.GetUnderlined() != startfont.GetUnderlined())
-				do_set_tag("\\i", std::to_string(font.GetUnderlined()));
+				do_set_tag("\\u", std::to_string(font.GetUnderlined()));
+			if (font.GetStrikethrough() != startfont.GetStrikethrough())
+				do_set_tag("\\s", std::to_string(font.GetStrikethrough()));
 
 			return shift;
 		});
@@ -544,7 +691,7 @@ struct edit_find_replace final : public Command {
 
 	void operator()(agi::Context *c) override {
 		c->videoController->Stop();
-		DialogSearchReplace::Show(c, true);
+		ShowSearchReplaceDialog(c, true);
 	}
 };
 
@@ -769,14 +916,14 @@ static void combine_lines(agi::Context *c, void (*combiner)(AssDialogue *, AssDi
 
 static void combine_karaoke(AssDialogue *first, AssDialogue *second) {
 	if (second)
-		first->Text = first->Text.get() + "{\\k" + std::to_string((second->End - second->Start) / 10) + "}" + second->Text.get();
+		first->Text = agi::Str(first->Text.get(), " {\\k", std::to_string(std::max(0, (int)(second->Start - first->End) / 10)), "}", second->Text.get());
 	else
-		first->Text = "{\\k" + std::to_string((first->End - first->Start) / 10) + "}" + first->Text.get();
+		first->Text = agi::Str("{\\k", std::to_string((first->End - first->Start) / 10), "}", first->Text.get());
 }
 
 static void combine_concat(AssDialogue *first, AssDialogue *second) {
 	if (second)
-		first->Text = first->Text.get() + " " + second->Text.get();
+		first->Text = agi::Str(first->Text.get(), " ", second->Text.get());
 }
 
 static void combine_drop(AssDialogue *, AssDialogue *) { }
@@ -817,7 +964,7 @@ struct edit_line_join_keep_first final : public validate_sel_multiple {
 static bool try_paste_lines(agi::Context *c) {
 	std::string data = GetClipboard();
 	boost::trim_left(data);
-	if (!boost::starts_with(data, "Dialogue:")) return false;
+	if (!data.starts_with("Dialogue:")) return false;
 
 	EntryList<AssDialogue> parsed;
 	boost::char_separator<char> sep("\r\n");
@@ -869,9 +1016,9 @@ struct edit_line_paste final : public Command {
 		}
 		else {
 			auto pos = c->ass->iterator_to(*c->selectionController->GetActiveLine());
-			paste_lines(c, false, [=](AssDialogue *new_line) -> AssDialogue * {
+			paste_lines(c, false, [c, pos](std::unique_ptr<AssDialogue> new_line) -> AssDialogue * {
 				c->ass->Events.insert(pos, *new_line);
-				return new_line;
+				return new_line.release();
 			});
 		}
 	}
@@ -901,27 +1048,26 @@ struct edit_line_paste_over final : public Command {
 		if (sel.size() < 2) {
 			auto pos = c->ass->iterator_to(*c->selectionController->GetActiveLine());
 
-			paste_lines(c, true, [&](AssDialogue *new_line) -> AssDialogue * {
-				std::unique_ptr<AssDialogue> deleter(new_line);
+			paste_lines(c, true, [&](std::unique_ptr<AssDialogue> new_line) -> AssDialogue * {
 				if (pos == c->ass->Events.end()) return nullptr;
 
-				AssDialogue *ret = paste_over(c->parent, pasteOverOptions, new_line, &*pos);
-				if (ret)
+				auto& old = *pos;
+				if (paste_over(c->parent, pasteOverOptions, *new_line, old))
 					++pos;
-				return ret;
+				return &old;
 			});
 		}
 		else {
 			// Multiple lines selected, so paste over the selection
 			auto sorted_selection = c->selectionController->GetSortedSelection();
 			auto pos = begin(sorted_selection);
-			paste_lines(c, true, [&](AssDialogue *new_line) -> AssDialogue * {
-				std::unique_ptr<AssDialogue> deleter(new_line);
+			paste_lines(c, true, [&](std::unique_ptr<AssDialogue> new_line) -> AssDialogue * {
 				if (pos == end(sorted_selection)) return nullptr;
 
-				AssDialogue *ret = paste_over(c->parent, pasteOverOptions, new_line, *pos);
-				if (ret) ++pos;
-				return ret;
+				auto& old = **pos;
+				if (paste_over(c->parent, pasteOverOptions, *new_line, old))
+					++pos;
+				return &old;
 			});
 		}
 	}
@@ -943,7 +1089,7 @@ void expand_times(AssDialogue *src, AssDialogue *dst) {
 }
 
 bool check_start(AssDialogue *d1, AssDialogue *d2) {
-	if (boost::starts_with(d1->Text.get(), d2->Text.get())) {
+	if (d1->Text.get().starts_with(d2->Text.get())) {
 		d1->Text = trim_text(d1->Text.get().substr(d2->Text.get().size()));
 		expand_times(d1, d2);
 		return true;
@@ -952,7 +1098,7 @@ bool check_start(AssDialogue *d1, AssDialogue *d2) {
 }
 
 bool check_end(AssDialogue *d1, AssDialogue *d2) {
-	if (boost::ends_with(d1->Text.get(), d2->Text.get())) {
+	if (d1->Text.get().ends_with(d2->Text.get())) {
 		d1->Text = trim_text(d1->Text.get().substr(0, d1->Text.get().size() - d2->Text.get().size()));
 		expand_times(d1, d2);
 		return true;
@@ -1051,11 +1197,11 @@ struct edit_line_split_by_karaoke final : public validate_sel_nonempty {
 		if (sel.empty()) return;
 
 		Selection new_sel;
-		AssKaraoke kara;
+		agi::ass::Karaoke kara;
 
 		std::vector<std::unique_ptr<AssDialogue>> to_delete;
 		for (auto line : sel) {
-			kara.SetLine(line);
+			SetKaraokeLine(kara, line);
 
 			// If there aren't at least two tags there's nothing to split
 			if (kara.size() < 2) continue;
@@ -1143,9 +1289,9 @@ struct edit_line_split_video final : public validate_video_and_sel_nonempty {
 
 	void operator()(agi::Context *c) override {
 		split_lines(c, [&](AssDialogue *n1, AssDialogue *n2) {
-			int cur_frame = mid(
-				c->videoController->FrameAtTime(n1->Start, agi::vfr::START),
+			int cur_frame = std::clamp(
 				c->videoController->GetFrameN(),
+				c->videoController->FrameAtTime(n1->Start, agi::vfr::START),
 				c->videoController->FrameAtTime(n1->End, agi::vfr::END));
 			n1->End = n2->Start = c->videoController->TimeAtFrame(cur_frame, agi::vfr::END);
 		});
@@ -1265,41 +1411,71 @@ struct edit_insert_original final : public Command {
 	}
 };
 
+struct edit_text_ltr final : public Command {
+	CMD_NAME("edit/text_ltr")
+	CMD_ICON(direction_ltr)
+	STR_DISP("Set text to LTR")
+	STR_MENU("Set text to LTR")
+	STR_HELP("Change the direction of the text to LTR")
+
+	void operator()(agi::Context *c) override {
+		if (c->textSelectionController->GetControl()->GetLayoutDirection() != wxLayout_LeftToRight) {
+			c->textSelectionController->GetControl()->SetLayoutDirection(wxLayout_LeftToRight);
+		}
+	}
+};
+
+struct edit_text_rtl final : public Command {
+	CMD_NAME("edit/text_rtl")
+	CMD_ICON(direction_rtl)
+	STR_DISP("Set text to RTL")
+	STR_MENU("Set text to RTL")
+	STR_HELP("Change the direction of the text to RTL")
+
+	void operator()(agi::Context *c) override {
+		if (c->textSelectionController->GetControl()->GetLayoutDirection() == wxLayout_RightToLeft) 
+			return;
+		c->textSelectionController->GetControl()->SetLayoutDirection(wxLayout_RightToLeft);
+	}
+};
+
 }
 
 namespace cmd {
 	void init_edit() {
-		reg(agi::make_unique<edit_color_primary>());
-		reg(agi::make_unique<edit_color_secondary>());
-		reg(agi::make_unique<edit_color_outline>());
-		reg(agi::make_unique<edit_color_shadow>());
-		reg(agi::make_unique<edit_font>());
-		reg(agi::make_unique<edit_find_replace>());
-		reg(agi::make_unique<edit_line_copy>());
-		reg(agi::make_unique<edit_line_cut>());
-		reg(agi::make_unique<edit_line_delete>());
-		reg(agi::make_unique<edit_line_duplicate>());
-		reg(agi::make_unique<edit_line_duplicate_shift>());
-		reg(agi::make_unique<edit_line_duplicate_shift_back>());
-		reg(agi::make_unique<edit_line_join_as_karaoke>());
-		reg(agi::make_unique<edit_line_join_concatenate>());
-		reg(agi::make_unique<edit_line_join_keep_first>());
-		reg(agi::make_unique<edit_line_paste>());
-		reg(agi::make_unique<edit_line_paste_over>());
-		reg(agi::make_unique<edit_line_recombine>());
-		reg(agi::make_unique<edit_line_split_by_karaoke>());
-		reg(agi::make_unique<edit_line_split_estimate>());
-		reg(agi::make_unique<edit_line_split_preserve>());
-		reg(agi::make_unique<edit_line_split_video>());
-		reg(agi::make_unique<edit_style_bold>());
-		reg(agi::make_unique<edit_style_italic>());
-		reg(agi::make_unique<edit_style_underline>());
-		reg(agi::make_unique<edit_style_strikeout>());
-		reg(agi::make_unique<edit_redo>());
-		reg(agi::make_unique<edit_undo>());
-		reg(agi::make_unique<edit_revert>());
-		reg(agi::make_unique<edit_insert_original>());
-		reg(agi::make_unique<edit_clear>());
-		reg(agi::make_unique<edit_clear_text>());
+		reg(std::make_unique<edit_color_primary>());
+		reg(std::make_unique<edit_color_secondary>());
+		reg(std::make_unique<edit_color_outline>());
+		reg(std::make_unique<edit_color_shadow>());
+		reg(std::make_unique<edit_font>());
+		reg(std::make_unique<edit_find_replace>());
+		reg(std::make_unique<edit_line_copy>());
+		reg(std::make_unique<edit_line_cut>());
+		reg(std::make_unique<edit_line_delete>());
+		reg(std::make_unique<edit_line_duplicate>());
+		reg(std::make_unique<edit_line_duplicate_shift>());
+		reg(std::make_unique<edit_line_duplicate_shift_back>());
+		reg(std::make_unique<edit_line_join_as_karaoke>());
+		reg(std::make_unique<edit_line_join_concatenate>());
+		reg(std::make_unique<edit_line_join_keep_first>());
+		reg(std::make_unique<edit_line_paste>());
+		reg(std::make_unique<edit_line_paste_over>());
+		reg(std::make_unique<edit_line_recombine>());
+		reg(std::make_unique<edit_line_split_by_karaoke>());
+		reg(std::make_unique<edit_line_split_estimate>());
+		reg(std::make_unique<edit_line_split_preserve>());
+		reg(std::make_unique<edit_line_split_video>());
+		reg(std::make_unique<edit_style_bold>());
+		reg(std::make_unique<edit_style_italic>());
+		reg(std::make_unique<edit_style_underline>());
+		reg(std::make_unique<edit_style_strikeout>());
+		reg(std::make_unique<edit_redo>());
+		reg(std::make_unique<edit_undo>());
+		reg(std::make_unique<edit_revert>());
+		reg(std::make_unique<edit_insert_original>());
+		reg(std::make_unique<edit_clear>());
+		reg(std::make_unique<edit_clear_text>());
+		reg(std::make_unique<edit_text_ltr>());
+		reg(std::make_unique<edit_text_rtl>());
 	}
 }

@@ -43,7 +43,11 @@ enum {
 int prompt(wxWindow *parent, bool ar_changed, int sx, int sy, int vx, int vy) {
 	wxDialog d(parent, -1, _("Resolution mismatch"));
 
-	auto label_text = fmt_tl("The resolution of the loaded video and the resolution specified for the subtitles don't match.\n\nVideo resolution:\t%d x %d\nScript resolution:\t%d x %d\n\nChange subtitles resolution to match video?", vx, vy, sx, sy);
+	auto label_text = fmt_tl(
+        "The resolution of the loaded video and the resolution specified for the subtitles don't match.\n\n"
+        "Video resolution:\t%d \u00D7 %d\n"     // U+00D7 multiplication sign
+        "Script resolution:\t%d \u00D7 %d\n\n"
+        "Change subtitles resolution to match video?", vx, vy, sx, sy);
 
 	auto sizer = new wxBoxSizer(wxVERTICAL);
 	sizer->Add(new wxStaticText(&d, -1, label_text), wxSizerFlags().Border());
@@ -66,10 +70,16 @@ int prompt(wxWindow *parent, bool ar_changed, int sx, int sy, int vx, int vy) {
 		rb = new wxRadioBox(&d, -1, "", wxDefaultPosition, wxDefaultSize, 2, choices, 1);
 	}
 	sizer->Add(rb, wxSizerFlags().Border(wxALL & ~wxTOP).Expand());
-	sizer->Add(d.CreateStdDialogButtonSizer(wxOK | wxCANCEL | wxHELP), wxSizerFlags().Border().Expand());
+	const auto btn = d.CreateStdDialogButtonSizer(wxOK | wxCANCEL | wxHELP);
+	btn->GetHelpButton()->SetLabel(_("Help"));
+	sizer->Add(btn, wxSizerFlags().Border().Expand());
 
 	unsigned int sel = OPT_GET("Video/Last Script Resolution Mismatch Choice")->GetInt();
-	rb->SetSelection(std::min(sel - 1, rb->GetCount()));
+	// sel为1-based的FIX_*枚举值，需转换为0-based索引并防止越界
+	if (sel > 0 && sel <= rb->GetCount())
+		rb->SetSelection(sel - 1);
+	else
+		rb->SetSelection(0);
 
 	d.SetSizerAndFit(sizer);
 	d.CenterOnParent();
@@ -81,7 +91,7 @@ int prompt(wxWindow *parent, bool ar_changed, int sx, int sy, int vx, int vy) {
 	return d.ShowModal();
 }
 
-bool update_video_properties(AssFile *file, const AsyncVideoProvider *new_provider, wxWindow *parent) {
+bool update_video_properties(AssFile *file, const AsyncVideoProvider *new_provider, wxWindow *parent, bool interactive) {
 	bool commit_subs = false;
 
 	// When opening dummy video only want to set the script properties if
@@ -117,9 +127,21 @@ bool update_video_properties(AssFile *file, const AsyncVideoProvider *new_provid
 	if (sx % vx == 0 && sy % vy == 0)
 		return commit_subs;
 
-	auto sar = double(sx) / sy;
-	auto var = double(vx) / vy;
-	bool ar_changed = std::abs(sar - var) / var > .01;
+	bool ar_changed;
+	// sy 或 vy 为 0 时避免除零崩溃（上游 05e30f563），
+	// 有值的一侧视作 AR 已变
+	if (sy == 0 || vy == 0)
+		ar_changed = (sy == 0) != (vy == 0);
+	else {
+		auto sar = double(sx) / sy;
+		auto var = double(vx) / vy;
+		ar_changed = std::abs(sar - var) / var > .01;
+	}
+
+	// 非交互模式（MCP 等）下不弹分辨率不匹配对话框，跳过修改，
+	// 由调用方自行决定如何处理（如提供 set_script_resolution 工具）
+	if (!interactive)
+		return commit_subs;
 
 	switch (OPT_GET("Video/Script Resolution Mismatch")->GetInt()) {
 	case MISMATCH_IGNORE: default:
@@ -141,11 +163,19 @@ bool update_video_properties(AssFile *file, const AsyncVideoProvider *new_provid
 			});
 			return true;
 		}
+		[[fallthrough]];
 
 	case MISMATCH_PROMPT:
 		int res = prompt(parent, ar_changed, sx, sy, vx, vy);
 		if (res == FIX_IGNORE) return commit_subs;
 		OPT_SET("Video/Last Script Resolution Mismatch Choice")->SetInt(res);
+
+		// "设置为视频分辨率"仅更新脚本属性，不执行 resample
+		if (res == FIX_SET) {
+			file->SetScriptInfo("PlayResX", std::to_string(vx));
+			file->SetScriptInfo("PlayResY", std::to_string(vy));
+			return true;
+		}
 
 		ResampleResolution(file, {
 			{0, 0, 0, 0},
@@ -158,7 +188,7 @@ bool update_video_properties(AssFile *file, const AsyncVideoProvider *new_provid
 }
 }
 
-void UpdateVideoProperties(AssFile *file, const AsyncVideoProvider *new_provider, wxWindow *parent) {
-	if (update_video_properties(file, new_provider, parent))
+void UpdateVideoProperties(AssFile *file, const AsyncVideoProvider *new_provider, wxWindow *parent, bool interactive) {
+	if (update_video_properties(file, new_provider, parent, interactive))
 		file->Commit(_("change script resolution"), AssFile::COMMIT_SCRIPTINFO);
 }

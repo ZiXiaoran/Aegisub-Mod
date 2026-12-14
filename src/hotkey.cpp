@@ -23,48 +23,111 @@
 
 #include <libaegisub/path.h>
 
+#include <array>
 #include <boost/range/algorithm/find.hpp>
 #include <boost/range/iterator_range.hpp>
 #include <wx/intl.h>
 #include <wx/msgdlg.h>
 
 namespace {
-	const char *added_hotkeys_7035[][3] = {
-		{"audio/play/line", "Audio", "R"},
-		{nullptr}
+	using agi::hotkey::Combo;
+	static const std::array<Combo, 1> added_hotkeys_cj = {
+		Combo("Video", "time/align", "KP_TAB"),
 	};
-
-	const char *added_hotkeys_7070[][3] = {
-		{"edit/color/primary", "Subtitle Edit Box", "Alt-1"},
-		{"edit/color/secondary", "Subtitle Edit Box", "Alt-2"},
-		{"edit/color/outline", "Subtitle Edit Box", "Alt-3"},
-		{"edit/color/shadow", "Subtitle Edit Box", "Alt-4"},
-		{nullptr}
+	static const std::array<Combo, 1> added_hotkeys_video_space = {
+		Combo("Video", "video/play/line", "Space"),
 	};
-
-	const char *added_hotkeys_shift_back[][3] = {
-		{"edit/line/duplicate/shift_back", "Default", "Ctrl-Shift-D"},
-		{nullptr}
+	static const std::array<Combo, 1> added_hotkeys_7035 = {
+		Combo("Audio", "audio/play/line", "R"),
 	};
-
-	const char *added_hotkeys_minimize[][3] = {
-		{"app/minimize", "Default", "Ctrl-M"},
-		{nullptr}
+	static const std::array<Combo, 4> added_hotkeys_7070 = {
+		Combo("Subtitle Edit Box", "edit/color/primary", "Alt-1"),
+		Combo("Subtitle Edit Box", "edit/color/secondary", "Alt-2"),
+		Combo("Subtitle Edit Box", "edit/color/outline", "Alt-3"),
+		Combo("Subtitle Edit Box", "edit/color/shadow", "Alt-4"),
 	};
+	static const std::array<Combo, 1> added_hotkeys_shift_back = {
+		Combo("Default", "edit/line/duplicate/shift_back", "Ctrl-Shift-D"),
+	};
+#ifdef __WXMAC__
+	static const std::array<Combo, 1> added_hotkeys_minimize = {
+		Combo("Default", "app/minimize", "Ctrl-M"),
+	};
+#endif
 
-	void migrate_hotkeys(const char *added[][3]) {
+	bool HasBinding(const agi::hotkey::Hotkey::HotkeyMap &hk_map, const char *command, const char *context, const char *combo) {
+		for (auto const& hotkey : boost::make_iterator_range(hk_map.equal_range(command))) {
+			if (hotkey.second.Context() == context && hotkey.second.Str() == combo)
+				return true;
+		}
+		return false;
+	}
+
+	size_t CountBindingsForCombo(const agi::hotkey::Hotkey::HotkeyMap &hk_map, const char *context, const char *combo) {
+		size_t count = 0;
+		for (auto const& hotkey : hk_map) {
+			if (hotkey.second.Context() == context && hotkey.second.Str() == combo)
+				++count;
+		}
+		return count;
+	}
+
+	bool EraseBinding(agi::hotkey::Hotkey::HotkeyMap &hk_map, const char *command, const char *context, const char *combo) {
+		for (auto it = hk_map.lower_bound(command); it != hk_map.upper_bound(command); ++it) {
+			if (it->second.Context() == context && it->second.Str() == combo) {
+				hk_map.erase(it);
+				return true;
+			}
+		}
+		return false;
+	}
+
+	template<std::size_t SIZ>
+	void migrate_hotkeys(const std::array<Combo, SIZ> &added) {
 		auto hk_map = hotkey::inst->GetHotkeyMap();
 		bool changed = false;
 
-		for (size_t i = 0; added[i] && added[i][0]; ++i) {
-			agi::hotkey::Combo combo(added[i][1], added[i][0], added[i][2]);
-
-			if (hotkey::inst->HasHotkey(combo.Context(), combo.Str()))
+		for (auto item: added) {
+			if (hotkey::inst->HasHotkey(item.Context(), item.Str()))
 				continue;
-
-			hk_map.insert(make_pair(std::string(added[i][0]), std::move(combo)));
+			hk_map.insert(make_pair(item.CmdName(), std::move(item)));
 			changed = true;
 		}
+
+		if (changed)
+			hotkey::inst->SetHotkeyMap(std::move(hk_map));
+	}
+
+	void migrate_space_to_play_toggle_av() {
+		auto hk_map = hotkey::inst->GetHotkeyMap();
+		bool changed = false;
+
+		auto remap_space = [&](const char *source_command, const char *context) {
+			bool has_target_space = false;
+			for (auto const& hotkey : boost::make_iterator_range(hk_map.equal_range("play/toggle/av"))) {
+				if (hotkey.second.Context() == context && hotkey.second.Str() == "Space") {
+					has_target_space = true;
+					break;
+				}
+			}
+
+			for (auto it = hk_map.lower_bound(source_command); it != hk_map.upper_bound(source_command); ) {
+				if (it->second.Context() == context && it->second.Str() == "Space") {
+					if (!has_target_space) {
+						hk_map.insert({"play/toggle/av", agi::hotkey::Combo(context, "play/toggle/av", "Space")});
+						has_target_space = true;
+					}
+					it = hk_map.erase(it);
+					changed = true;
+				}
+				else {
+					++it;
+				}
+			}
+		};
+
+		remap_space("audio/play/selection", "Audio");
+		remap_space("video/play", "Video");
 
 		if (changed)
 			hotkey::inst->SetHotkeyMap(std::move(hk_map));
@@ -80,6 +143,11 @@ void init() {
 		GET_DEFAULT_CONFIG(default_hotkey));
 
 	auto migrations = OPT_GET("App/Hotkey Migrations")->GetListString();
+
+	if (boost::find(migrations, "cj") == end(migrations)) {
+		migrate_hotkeys(added_hotkeys_cj);
+		migrations.emplace_back("cj");
+	}
 
 	if (boost::find(migrations, "7035") == end(migrations)) {
 		migrate_hotkeys(added_hotkeys_7035);
@@ -100,11 +168,11 @@ void init() {
 		auto hk_map = hotkey::inst->GetHotkeyMap();
 		for (auto const& hotkey : boost::make_iterator_range(hk_map.equal_range("edit/line/duplicate/shift"))) {
 			auto combo = agi::hotkey::Combo(hotkey.second.Context(), "edit/line/split/before", hotkey.second.Str());
-			hk_map.insert({combo.CmdName(), combo});
+			hk_map.emplace(combo.CmdName(), combo);
 		}
 		for (auto const& hotkey : boost::make_iterator_range(hk_map.equal_range("edit/line/duplicate/shift_back"))) {
 			auto combo = agi::hotkey::Combo(hotkey.second.Context(), "edit/line/split/after", hotkey.second.Str());
-			hk_map.insert({combo.CmdName(), combo});
+			hk_map.emplace(combo.CmdName(), combo);
 		}
 
 		hk_map.erase("edit/line/duplicate/shift");
@@ -120,6 +188,62 @@ void init() {
 		migrations.emplace_back("app/minimize");
 	}
 #endif
+
+	if (boost::find(migrations, "space -> play/toggle/av") == end(migrations)) {
+		migrate_space_to_play_toggle_av();
+		migrations.emplace_back("space -> play/toggle/av");
+	}
+
+	// 确保 Video 上下文中存在 Space → video/play/line 快捷键
+	if (boost::find(migrations, "video_space_play") == end(migrations)) {
+		migrate_hotkeys(added_hotkeys_video_space);
+		migrations.emplace_back("video_space_play");
+	}
+
+	// 从 Default 上下文移除 Space → play/toggle/av，
+	// 该绑定会在文本输入控件中拦截空格键。
+	// Audio/Video 上下文已各自绑定 Space，无需 Default 回退。
+	if (boost::find(migrations, "remove_default_space") == end(migrations)) {
+		auto hk_map = hotkey::inst->GetHotkeyMap();
+		bool changed = false;
+		for (auto it = hk_map.lower_bound("play/toggle/av"); it != hk_map.upper_bound("play/toggle/av"); ) {
+			if (it->second.Context() == "Default" && it->second.Str() == "Space") {
+				it = hk_map.erase(it);
+				changed = true;
+			} else {
+				++it;
+			}
+		}
+		if (changed)
+			hotkey::inst->SetHotkeyMap(std::move(hk_map));
+		migrations.emplace_back("remove_default_space");
+	}
+
+	// 移除 Audio 上下文中的 Space 热键，
+	// 将 Video 上下文中 Space 从 play/toggle/av 迁移到 video/play/line
+	if (boost::find(migrations, "space_to_video_play_line") == end(migrations)) {
+		auto hk_map = hotkey::inst->GetHotkeyMap();
+		bool changed = false;
+
+		// 仅迁移明确仍处于旧默认状态的绑定，避免覆盖用户自定义的 Space 热键。
+		// Audio: 旧默认是 Audio/play/toggle/av -> Space，新默认为移除该绑定。
+		if (HasBinding(hk_map, "play/toggle/av", "Audio", "Space") &&
+			CountBindingsForCombo(hk_map, "Audio", "Space") == 1) {
+			changed |= EraseBinding(hk_map, "play/toggle/av", "Audio", "Space");
+		}
+
+		// Video: 仅当 Video/Space 仍然只绑定到旧默认命令时，才迁移到 video/play/line。
+		if (HasBinding(hk_map, "play/toggle/av", "Video", "Space") &&
+			CountBindingsForCombo(hk_map, "Video", "Space") == 1) {
+			if (!HasBinding(hk_map, "video/play/line", "Video", "Space"))
+				hk_map.insert({"video/play/line", agi::hotkey::Combo("Video", "video/play/line", "Space")});
+			changed |= EraseBinding(hk_map, "play/toggle/av", "Video", "Space");
+		}
+
+		if (changed)
+			hotkey::inst->SetHotkeyMap(std::move(hk_map));
+		migrations.emplace_back("space_to_video_play_line");
+	}
 
 	OPT_SET("App/Hotkey Migrations")->SetListString(std::move(migrations));
 }
@@ -235,24 +359,30 @@ std::string keypress_to_str(int key_code, int modifier) {
 	return combo;
 }
 
-static bool check(std::string const& context, agi::Context *c, int key_code, int modifier) {
+/// @brief 检查热键是否匹配并执行对应命令
+/// @param context 热键上下文名称
+/// @param c 当前上下文
+/// @param key_code 按键码
+/// @param modifier 修饰键
+/// @return 命令匹配且验证通过并执行时返回 true
+static bool check(std::string_view context, agi::Context *c, int key_code, int modifier) {
 	std::string combo = keypress_to_str(key_code, modifier);
 	if (combo.empty()) return false;
 
-	std::string command = inst->Scan(context, combo, OPT_GET("Audio/Medusa Timing Hotkeys")->GetBool());
-	if (!command.empty()) {
-		cmd::call(command, c);
-		return true;
-	}
+	auto command = inst->Scan(context, combo, OPT_GET("Audio/Medusa Timing Hotkeys")->GetBool());
+	if (!command.empty())
+		return cmd::call(command, c);
 	return false;
 }
 
-bool check(std::string const& context, agi::Context *c, wxKeyEvent &evt) {
+bool check(std::string_view context, agi::Context *c, wxKeyEvent &evt) {
 	try {
 		if (!check(context, c, evt.GetKeyCode(), evt.GetModifiers())) {
 			evt.Skip();
 			return false;
 		}
+		// 清除可能由先前级联检查设置的 Skip 标志
+		evt.Skip(false);
 		return true;
 	}
 	catch (cmd::CommandNotFound const& e) {
@@ -262,11 +392,11 @@ bool check(std::string const& context, agi::Context *c, wxKeyEvent &evt) {
 	}
 }
 
-std::vector<std::string> get_hotkey_strs(std::string const& context, std::string const& command) {
+std::vector<std::string> get_hotkey_strs(std::string_view context, std::string_view command) {
 	return inst->GetHotkeys(context, command);
 }
 
-std::string get_hotkey_str_first(std::string const& context, std::string const& command) {
+std::string_view get_hotkey_str_first(std::string_view context, std::string_view command) {
 	return inst->GetHotkey(context, command);
 }
 

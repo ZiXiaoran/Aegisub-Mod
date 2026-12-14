@@ -70,9 +70,9 @@ namespace {
 }
 
 HelpButton::HelpButton(wxWindow *parent, const char *page, wxPoint position, wxSize size)
-: wxButton(parent, wxID_HELP, "", position, size)
+: wxButton(parent, wxID_HELP, _("Help"), position, size)
 {
-	Bind(wxEVT_BUTTON, [=](wxCommandEvent&) { OpenPage(page); });
+	Bind(wxEVT_BUTTON, [=, this](wxCommandEvent&) { OpenPage(page); });
 	if (!url(page))
 		throw agi::InternalError("Invalid help page");
 }
@@ -81,7 +81,7 @@ void HelpButton::OpenPage(const char *pageID) {
 	auto page = url(pageID);
 	auto sep = strchr(page, '#');
 	if (sep)
-		wxLaunchDefaultBrowser(fmt_wx("http://docs.aegisub.org/3.2/%.*s/%s", sep - page, page, sep));
+		wxLaunchDefaultBrowser(fmt_wx("http://docs.aegisub.org/latest/%.*s/%s", sep - page, page, sep));
 	else
-		wxLaunchDefaultBrowser(fmt_wx("http://docs.aegisub.org/3.2/%s/", page));
+		wxLaunchDefaultBrowser(fmt_wx("http://docs.aegisub.org/latest/%s/", page));
 }

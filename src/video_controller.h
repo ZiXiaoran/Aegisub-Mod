@@ -39,6 +39,7 @@ class AssDialogue;
 class AsyncVideoProvider;
 struct SubtitlesProviderErrorEvent;
 struct VideoProviderErrorEvent;
+struct VideoFrame;
 
 namespace agi {
 	struct Context;
@@ -87,6 +88,9 @@ class VideoController final : public wxEvtHandler {
 	/// which may not be the same thing as the currently displayed frame
 	int frame_n = 0;
 
+	/// 标记是否已成功发起过至少一次帧请求
+	bool frame_requested_once = false;
+
 	/// The picture aspect ratio of the video if the aspect ratio has been
 	/// overridden by the user
 	double ar_value = 1.;
@@ -96,6 +100,9 @@ class VideoController final : public wxEvtHandler {
 
 	/// Cached option for audio playing when frame stepping
 	const agi::OptionValue* playAudioOnStep;
+
+	/// 抑制活动行变更触发的视频跳转（跟随定位等内部行变更时使用）
+	bool suppress_line_sync_ = false;
 
 	std::vector<agi::signal::Connection> connections;
 
@@ -154,9 +161,15 @@ public:
 	/// Stop playing
 	void Stop();
 
+	/// @brief 设置是否抑制活动行变更导致的视频跳转
+	/// @param suppress 为 true 时活动行变更不再触发 Subtitle Sync 跳转
+	/// @details 用于视频定位跟随字幕行等内部行变更，避免与选行跳视频互相反馈
+	void SetSuppressLineSync(bool suppress) { suppress_line_sync_ = suppress; }
+
 	DEFINE_SIGNAL_ADDERS(Seek, AddSeekListener)
 	DEFINE_SIGNAL_ADDERS(ARChange, AddARChangeListener)
 
 	int TimeAtFrame(int frame, agi::vfr::Time type = agi::vfr::EXACT) const;
 	int FrameAtTime(int time, agi::vfr::Time type = agi::vfr::EXACT) const;
+	std::shared_ptr<VideoFrame> GetFrame(int frame, bool raw) const;
 };

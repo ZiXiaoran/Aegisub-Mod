@@ -14,13 +14,13 @@
 //
 // Aegisub Project http://www.aegisub.org/
 
-#include <libaegisub/fs_fwd.h>
 #include <libaegisub/scoped_ptr.h>
+#include <libaegisub/fs.h>
 
-#include <boost/filesystem/path.hpp>
 #include <functional>
 #include <map>
 #include <string>
+#include <tuple>
 #include <vector>
 #include <unordered_map>
 
@@ -28,6 +28,34 @@
 
 class AssDialogue;
 class AssFile;
+class AssOverrideTag;
+
+/// @brief 行内 override 标签作用后的字体样式状态
+/// @details 与 FontCollector 共用，\r 重置后 \b/\i/\fn/\fn0 以重置样式为回退基准 (上游 4d61325b0)
+struct LineStyleState {
+	/// 字体名
+	std::string facename;
+	/// ASS 字重
+	int bold;
+	/// 是否斜体
+	bool italic;
+
+	/// 按样式状态聚合使用信息的字典序比较
+	bool operator<(LineStyleState const& rgt) const {
+		return std::tie(facename, bold, italic) < std::tie(rgt.facename, rgt.bold, rgt.italic);
+	}
+
+	/// @brief 应用一个 override 块中的标签，更新当前样式与重置基准
+	/// @param reset 最近一次 \r 重置后的样式基准，遇到 \r 时更新
+	/// @param overriden 输出，本块是否设置了任意 override 标签
+	/// @param tags 块内的标签列表
+	/// @param resolve_style 按样式名解析样式定义的回调，\r 参数无效时以默认样式名调用
+	/// @param default_style 行默认样式名
+	void ApplyOverrideBlock(LineStyleState& reset, bool& overriden,
+		std::vector<AssOverrideTag> const& tags,
+		std::function<LineStyleState(std::string const&)> const& resolve_style,
+		std::string const& default_style);
+};
 
 typedef std::function<void (wxString, int)> FontCollectorStatusCallback;
 
@@ -38,20 +66,22 @@ struct CollectionResult {
 	std::vector<agi::fs::path> paths;
 	bool fake_bold = false;
 	bool fake_italic = false;
+	/// 字体通过 AddFontMemResourceEx 找到（脚本内嵌附件），无本地文件路径
+	bool embedded = false;
 };
 
 #ifdef _WIN32
+#include <dwrite.h>
 class GdiFontFileLister {
-	std::unordered_multimap<uint32_t, agi::fs::path> index;
-	agi::scoped_holder<HDC> dc;
-	std::string buffer;
-
-	bool ProcessLogFont(LOGFONTW const& expected, LOGFONTW const& actual, std::vector<int> const& characters);
+	agi::scoped_holder<HDC> dc_sh;
+	agi::scoped_holder<IDWriteFactory*> dwrite_factory_sh;
+	agi::scoped_holder<IDWriteFontCollection*> font_collection_sh;
+	agi::scoped_holder<IDWriteGdiInterop*> gdi_interop_sh;
 
 public:
 	/// Constructor
-	/// @param cb Callback for status logging
-	GdiFontFileLister(FontCollectorStatusCallback &cb);
+	/// @throws agi::EnvironmentError if an error occurs during construction.
+	GdiFontFileLister(FontCollectorStatusCallback &);
 
 	/// @brief Get the path to the font with the given styles
 	/// @param facename Name of font face
@@ -117,16 +147,12 @@ using FontFileLister = FontConfigFontFileLister;
 /// @brief Class which collects the paths to all fonts used in a script
 class FontCollector {
 	/// All data needed to find the font file used to render text
-	struct StyleInfo {
-		std::string facename;
-		int bold;
-		bool italic;
-		bool operator<(StyleInfo const& rgt) const;
-	};
+	using StyleInfo = LineStyleState;
 
 	/// Data about where each style is used
 	struct UsageData {
 		std::vector<int> chars;          ///< Characters used in this style which glyphs will be needed for
+		bool drawing = false;            ///< Whether this style is used for a drawing
 		std::vector<int> lines;          ///< Lines on which this style is used via overrides
 		std::vector<std::string> styles; ///< ASS styles which use this style
 	};

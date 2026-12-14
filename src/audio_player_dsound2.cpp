@@ -43,7 +43,8 @@
 #include <libaegisub/audio/provider.h>
 #include <libaegisub/scoped_ptr.h>
 #include <libaegisub/log.h>
-#include <libaegisub/make_unique.h>
+
+#include <algorithm>
 
 #include <mmsystem.h>
 #include <process.h>
@@ -182,6 +183,10 @@ class DirectSoundPlayer2Thread {
 	/// @return Number of bytes written
 	DWORD FillAndUnlockBuffers(void *buf1, DWORD buf1sz, void *buf2, DWORD buf2sz, int64_t &input_frame, IDirectSoundBuffer8 *bfr);
 
+	/// @brief 将当前音量值应用到 DirectSound 缓冲区
+	/// @param bfr DirectSound 缓冲区对象
+	void ApplyVolume(IDirectSoundBuffer8 *bfr);
+
 	/// @brief Check for error state and throw exception if one occurred
 	void CheckError();
 
@@ -290,6 +295,16 @@ unsigned int __stdcall DirectSoundPlayer2Thread::ThreadProc(void *parameter)
 	return 0;
 }
 
+void DirectSoundPlayer2Thread::ApplyVolume(IDirectSoundBuffer8 *bfr)
+{
+	LONG dsVolume = static_cast<LONG>((volume - 1.0) * 5000.0);
+	if (dsVolume > DSBVOLUME_MAX)
+		dsVolume = DSBVOLUME_MAX;
+	else if (dsVolume < DSBVOLUME_MIN / 2)
+		dsVolume = DSBVOLUME_MIN / 2;
+	bfr->SetVolume(dsVolume);
+}
+
 /// Macro used to set error_message, error_happened and end the thread
 #define REPORT_ERROR(msg) \
 { \
@@ -308,7 +323,7 @@ void DirectSoundPlayer2Thread::Run()
 	// Create DirectSound object
 	IDirectSound8 *ds_raw = nullptr;
 	if (FAILED(DirectSoundCreate8(&DSDEVID_DefaultPlayback, &ds_raw, nullptr)))
-		REPORT_ERROR("Cound not create DirectSound object")
+		REPORT_ERROR("Could not create DirectSound object")
 
 	COMObjectRetainer<IDirectSound8> ds(ds_raw);
 
@@ -317,22 +332,23 @@ void DirectSoundPlayer2Thread::Run()
 
 	// Describe the wave format
 	WAVEFORMATEX waveFormat;
-	waveFormat.wFormatTag = WAVE_FORMAT_PCM;
 	waveFormat.nSamplesPerSec = provider->GetSampleRate();
+	waveFormat.cbSize = 0;
+	waveFormat.wFormatTag = provider->AreSamplesFloat() ? 3 : WAVE_FORMAT_PCM; // Eh fuck it.
 	waveFormat.nChannels = provider->GetChannels();
 	waveFormat.wBitsPerSample = provider->GetBytesPerSample() * 8;
 	waveFormat.nBlockAlign = waveFormat.nChannels * waveFormat.wBitsPerSample / 8;
 	waveFormat.nAvgBytesPerSec = waveFormat.nSamplesPerSec * waveFormat.nBlockAlign;
-	waveFormat.cbSize = sizeof(waveFormat);
+	//waveFormat.cbSize = sizeof(waveFormat);
 
 	// And the buffer itself
 	int aim = waveFormat.nAvgBytesPerSec * (wanted_latency*buffer_length)/1000;
 	int min = DSBSIZE_MIN;
 	int max = DSBSIZE_MAX;
-	DWORD bufSize = mid(min,aim,max); // size of entire playback buffer
+	DWORD bufSize = std::clamp(aim, min, max); // size of entire playback buffer
 	DSBUFFERDESC desc;
 	desc.dwSize = sizeof(DSBUFFERDESC);
-	desc.dwFlags = DSBCAPS_GETCURRENTPOSITION2 | DSBCAPS_GLOBALFOCUS;
+	desc.dwFlags = DSBCAPS_CTRLVOLUME | DSBCAPS_GETCURRENTPOSITION2 | DSBCAPS_GLOBALFOCUS;
 	desc.dwBufferBytes = bufSize;
 	desc.dwReserved = 0;
 	desc.lpwfxFormat = &waveFormat;
@@ -419,6 +435,9 @@ void DirectSoundPlayer2Thread::Run()
 				if (FAILED(bfr->SetCurrentPosition(0)))
 					REPORT_ERROR("Could not reset playback buffer cursor before playback.")
 
+				// 播放前应用当前音量，防止事件处理顺序导致音量未初始化
+				ApplyVolume(bfr.get());
+
 				if (bytes_filled < wanted_latency_bytes)
 				{
 					// Very short playback length, do without streaming playback
@@ -461,6 +480,7 @@ stop_playback:
 			goto do_fill_buffer;
 
 		case WAIT_OBJECT_0+3:
+			ApplyVolume(bfr.get());
 			// Change volume
 			// We aren't thread safe right now, filling the buffers grabs volume directly
 			// from the field set by the controlling thread, but it shouldn't be a major
@@ -608,7 +628,7 @@ DWORD DirectSoundPlayer2Thread::FillAndUnlockBuffers(void *buf1, DWORD buf1sz, v
 			buf2sz = 0;
 		}
 
-		provider->GetAudioWithVolume(buf1, input_frame, buf1szf, volume);
+		provider->GetAudio(buf1, input_frame, buf1szf);
 
 		input_frame += buf1szf;
 	}
@@ -621,7 +641,7 @@ DWORD DirectSoundPlayer2Thread::FillAndUnlockBuffers(void *buf1, DWORD buf1sz, v
 			buf2sz = buf2szf * bytes_per_frame;
 		}
 
-		provider->GetAudioWithVolume(buf2, input_frame, buf2szf, volume);
+		provider->GetAudio(buf2, input_frame, buf2szf);
 
 		input_frame += buf2szf;
 	}
@@ -814,7 +834,7 @@ DirectSoundPlayer2::DirectSoundPlayer2(agi::AudioProvider *provider, wxWindow *p
 
 	try
 	{
-		thread = agi::make_unique<DirectSoundPlayer2Thread>(provider, WantedLatency, BufferLength, parent);
+		thread = std::make_unique<DirectSoundPlayer2Thread>(provider, WantedLatency, BufferLength, parent);
 	}
 	catch (const char *msg)
 	{
@@ -929,7 +949,7 @@ void DirectSoundPlayer2::SetVolume(double vol)
 }
 
 std::unique_ptr<AudioPlayer> CreateDirectSound2Player(agi::AudioProvider *provider, wxWindow *parent) {
-	return agi::make_unique<DirectSoundPlayer2>(provider, parent);
+	return std::make_unique<DirectSoundPlayer2>(provider, parent);
 }
 
 #endif // WITH_DIRECTSOUND

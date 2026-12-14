@@ -25,9 +25,6 @@
 using agi::charset::ConvertW;
 using agi::charset::ConvertLocal;
 
-#include <boost/filesystem.hpp>
-namespace bfs = boost::filesystem;
-
 #define WIN32_LEAN_AND_MEAN
 #include <Windows.h>
 
@@ -35,7 +32,11 @@ namespace bfs = boost::filesystem;
 
 namespace agi { namespace fs {
 std::string ShortName(path const& p) {
-	std::wstring out(MAX_PATH + 1, 0);
+	DWORD length = GetShortPathName(p.c_str(), NULL, 0);
+	if (!length)
+		return p.string();
+
+	std::wstring out(length, 0);
 	DWORD len = GetShortPathName(p.c_str(), &out[0], out.size());
 	if (!len)
 		return p.string();
@@ -60,9 +61,7 @@ void Touch(path const& file) {
 }
 
 void Copy(fs::path const& from, fs::path const& to) {
-	acs::CheckFileRead(from);
 	CreateDirectory(to.parent_path());
-	acs::CheckDirWrite(to.parent_path());
 
 	if (!CopyFile(from.wstring().c_str(), to.wstring().c_str(), false)) {
 		switch (GetLastError()) {

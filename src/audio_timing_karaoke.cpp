@@ -14,8 +14,6 @@
 //
 // Aegisub Project http://www.aegisub.org/
 
-#include <libaegisub/signal.h>
-
 #include "ass_dialogue.h"
 #include "ass_file.h"
 #include "ass_karaoke.h"
@@ -30,7 +28,10 @@
 #include "selection_controller.h"
 #include "utils.h"
 
-#include <libaegisub/make_unique.h>
+#include <libaegisub/ass/karaoke.h>
+#include <libaegisub/signal.h>
+
+#include <algorithm>
 
 #include <boost/range/algorithm/copy.hpp>
 #include <boost/range/adaptor/filtered.hpp>
@@ -77,9 +78,9 @@ class AudioTimingControllerKaraoke final : public AudioTimingController {
 
 	agi::Context *c;          ///< Project context
 	AssDialogue *active_line; ///< Currently active line
-	AssKaraoke *kara;         ///< Parsed karaoke model provided by karaoke controller
+	agi::ass::Karaoke *kara;         ///< Parsed karaoke model provided by karaoke controller
 
-	size_t cur_syl = 0; ///< Index of currently selected syllable in the line
+	int cur_syl = 0; ///< Index of currently selected syllable in the line
 
 	/// Pen used for the mid-syllable markers
 	Pen separator_pen{"Colour/Audio Display/Syllable Boundaries", "Audio/Line Boundaries Thickness", wxPENSTYLE_DOT};
@@ -104,7 +105,7 @@ class AudioTimingControllerKaraoke final : public AudioTimingController {
 	/// Labels containing the stripped text of each syllable
 	std::vector<AudioLabel> labels;
 
-	 /// Should changes be automatically commited?
+	 /// Should changes be automatically committed?
 	bool auto_commit = OPT_GET("Audio/Auto/Commit")->GetBool();
 	int commit_id = -1;   ///< Last commit id used for an autocommit
 	bool pending_changes; ///< Are there any pending changes to be committed?
@@ -112,7 +113,7 @@ class AudioTimingControllerKaraoke final : public AudioTimingController {
 	void DoCommit();
 	void ApplyLead(bool announce_primary);
 	int MoveMarker(KaraokeMarker *marker, int new_position);
-	void AnnounceChanges(int syl);
+	void AnnounceChanges(size_t syl);
 
 public:
 	// AudioTimingController implementation
@@ -136,15 +137,15 @@ public:
 	std::vector<AudioMarker*> OnRightClick(int ms, bool, int, int) override;
 	void OnMarkerDrag(std::vector<AudioMarker*> const& marker, int new_position, int) override;
 
-	AudioTimingControllerKaraoke(agi::Context *c, AssKaraoke *kara, agi::signal::Connection& file_changed);
+	AudioTimingControllerKaraoke(agi::Context *c, agi::ass::Karaoke *kara, agi::signal::Connection& file_changed);
 };
 
-std::unique_ptr<AudioTimingController> CreateKaraokeTimingController(agi::Context *c, AssKaraoke *kara, agi::signal::Connection& file_changed)
+std::unique_ptr<AudioTimingController> CreateKaraokeTimingController(agi::Context *c, agi::ass::Karaoke *kara, agi::signal::Connection& file_changed)
 {
-	return agi::make_unique<AudioTimingControllerKaraoke>(c, kara, file_changed);
+	return std::make_unique<AudioTimingControllerKaraoke>(c, kara, file_changed);
 }
 
-AudioTimingControllerKaraoke::AudioTimingControllerKaraoke(agi::Context *c, AssKaraoke *kara, agi::signal::Connection& file_changed)
+AudioTimingControllerKaraoke::AudioTimingControllerKaraoke(agi::Context *c, agi::ass::Karaoke *kara, agi::signal::Connection& file_changed)
 : file_changed_slot(file_changed)
 , c(c)
 , active_line(c->selectionController->GetActiveLine())
@@ -155,10 +156,10 @@ AudioTimingControllerKaraoke::AudioTimingControllerKaraoke(agi::Context *c, AssK
 , video_position_provider(c)
 {
 	connections.push_back(kara->AddSyllablesChangedListener(&AudioTimingControllerKaraoke::Revert, this));
-	connections.push_back(OPT_SUB("Audio/Auto/Commit", [=](agi::OptionValue const& opt) { auto_commit = opt.GetBool(); }));
+	connections.push_back(OPT_SUB("Audio/Auto/Commit", [this](agi::OptionValue const& opt) { auto_commit = opt.GetBool(); }));
 
-	keyframes_provider.AddMarkerMovedListener([=]{ AnnounceMarkerMoved(); });
-	video_position_provider.AddMarkerMovedListener([=]{ AnnounceMarkerMoved(); });
+	connections.push_back(keyframes_provider.AddMarkerMovedListener([this]{ AnnounceMarkerMoved(); }));
+	connections.push_back(video_position_provider.AddMarkerMovedListener([this]{ AnnounceMarkerMoved(); }));
 
 	Revert();
 }
@@ -167,10 +168,10 @@ void AudioTimingControllerKaraoke::Next(NextMode mode) {
 	// Don't create new lines since it's almost never useful to k-time a line
 	// before dialogue timing it
 	if (mode != TIMING_UNIT)
-		cur_syl = markers.size();
+		cur_syl = std::ssize(markers);
 
 	++cur_syl;
-	if (cur_syl > markers.size()) {
+	if (cur_syl > std::ssize(markers)) {
 		--cur_syl;
 		c->selectionController->NextLine();
 	}
@@ -187,7 +188,7 @@ void AudioTimingControllerKaraoke::Prev() {
 		AssDialogue *old_line = active_line;
 		c->selectionController->PrevLine();
 		if (old_line != active_line) {
-			cur_syl = markers.size();
+			cur_syl = std::ssize(markers);
 			AnnounceUpdatedPrimaryRange();
 			AnnounceUpdatedStyleRanges();
 		}
@@ -211,7 +212,7 @@ void AudioTimingControllerKaraoke::GetRenderingStyles(AudioRenderingStyleRanges 
 TimeRange AudioTimingControllerKaraoke::GetPrimaryPlaybackRange() const {
 	return TimeRange(
 		cur_syl > 0 ? markers[cur_syl - 1] : start_marker,
-		cur_syl < markers.size() ? markers[cur_syl] : end_marker);
+		cur_syl < std::ssize(markers) ? markers[cur_syl] : end_marker);
 }
 
 TimeRange AudioTimingControllerKaraoke::GetActiveLineRange() const {
@@ -284,7 +285,7 @@ void AudioTimingControllerKaraoke::AddLeadIn() {
 void AudioTimingControllerKaraoke::AddLeadOut() {
 	end_marker.Move(end_marker + OPT_GET("Audio/Lead/OUT")->GetInt());
 	labels.back().range = TimeRange(labels.back().range.begin(), end_marker);
-	ApplyLead(cur_syl == markers.size());
+	ApplyLead(cur_syl == std::ssize(markers));
 }
 
 void AudioTimingControllerKaraoke::ApplyLead(bool announce_primary) {
@@ -297,16 +298,16 @@ void AudioTimingControllerKaraoke::ApplyLead(bool announce_primary) {
 }
 
 void AudioTimingControllerKaraoke::ModifyLength(int delta, bool shift_following) {
-	if (cur_syl == markers.size()) return;
+	if (cur_syl == std::ssize(markers)) return;
 
 	int cur, end, step;
 	if (delta < 0) {
 		cur = cur_syl;
-		end = shift_following ? markers.size() : cur_syl + 1;
+		end = shift_following ? std::ssize(markers) : cur_syl + 1;
 		step = 1;
 	}
 	else {
-		cur = shift_following ? markers.size() - 1 : cur_syl;
+		cur = shift_following ? std::ssize(markers) - 1 : cur_syl;
 		end = cur_syl - 1;
 		step = -1;
 	}
@@ -368,9 +369,9 @@ std::vector<AudioMarker*> AudioTimingControllerKaraoke::OnRightClick(int ms, boo
 
 int AudioTimingControllerKaraoke::MoveMarker(KaraokeMarker *marker, int new_position) {
 	// No rearranging of syllables allowed
-	new_position = mid(
-		marker == &markers.front() ? start_marker.GetPosition() : (marker - 1)->GetPosition(),
+	new_position = std::clamp(
 		new_position,
+		marker == &markers.front() ? start_marker.GetPosition() : (marker - 1)->GetPosition(),
 		marker == &markers.back() ? end_marker.GetPosition() : (marker + 1)->GetPosition());
 
 	if (new_position == marker->GetPosition())
@@ -387,8 +388,8 @@ int AudioTimingControllerKaraoke::MoveMarker(KaraokeMarker *marker, int new_posi
 	return syl;
 }
 
-void AudioTimingControllerKaraoke::AnnounceChanges(int syl) {
-	if (syl < 0) return;
+void AudioTimingControllerKaraoke::AnnounceChanges(size_t syl) {
+	if (syl == (size_t)-1) return;
 
 	if (syl == cur_syl || syl == cur_syl + 1) {
 		AnnounceUpdatedPrimaryRange();

@@ -81,7 +81,7 @@ class DataBlockCache {
 	BlockFactoryT factory;
 
 	/// @brief Dispose of all blocks in a macroblock and mark it empty
-	/// @param mb_index Index of macroblock to clear
+	/// @param mb Index of macroblock to clear
 	void KillMacroBlock(MacroBlock &mb)
 	{
 		if (mb.blocks.empty())
@@ -150,11 +150,8 @@ public:
 		}
 
 		// Remove old entries until we're under the max size
-		while (size > max_size) {
-			// When size > 0, age should never be empty
-			assert(!age.empty());
-			KillMacroBlock(**age.rbegin());
-		}
+		for (auto it = age.rbegin(); size > max_size && it != age.rend(); it++)
+			KillMacroBlock(**it);
 	}
 
 	/// @brief Obtain a data block from the cache

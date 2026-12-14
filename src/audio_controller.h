@@ -86,6 +86,8 @@ class AudioController final : public wxEvtHandler {
 	/// The audio provider
 	agi::AudioProvider *provider = nullptr;
 	agi::signal::Connection provider_connection;
+	agi::signal::Connection audio_player_connection; ///< OPT_SUB连接
+	agi::signal::Connection timing_controller_connection; ///< timing controller主范围变更连接
 
 	void OnAudioProvider(agi::AudioProvider *new_provider);
 
@@ -140,7 +142,7 @@ public:
 	/// The playback end can not be changed in any other way.
 	void PlayPrimaryRange();
 
-	/// @brief Start or restart audio playback, playing from a point to the end of of the primary playback range
+	/// @brief Start or restart audio playback, playing from a point to the end of the primary playback range
 	/// @param start_ms Time in milliseconds to start playback at
 	///
 	/// This behaves like PlayPrimaryRange, but the start point can differ from
@@ -181,7 +183,7 @@ public:
 	AudioTimingController *GetTimingController() const { return timing_controller.get(); }
 
 	/// @brief Change the current timing controller
-	/// @param new_mode The new timing controller or nullptr
+	/// @param new_controller The new timing controller or nullptr
 	void SetTimingController(std::unique_ptr<AudioTimingController> new_controller);
 
 	DEFINE_SIGNAL_ADDERS(AnnouncePlaybackPosition,        AddPlaybackPositionListener)

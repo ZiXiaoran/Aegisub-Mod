@@ -31,8 +31,8 @@
 
 #include "compat.h"
 #include "format.h"
+#include "include/aegisub/hotkey.h"
 #include "options.h"
-#include "retina_helper.h"
 
 #include <libaegisub/dispatch.h>
 #include <libaegisub/fs.h>
@@ -41,14 +41,58 @@
 #ifdef __UNIX__
 #include <unistd.h>
 #endif
-#include <boost/filesystem/path.hpp>
+#ifdef __WXMSW__
+#include <windows.h>
+#include <imm.h>
+#pragma comment(lib, "imm32.lib")
+#endif
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
 #include <map>
+#include <vector>
 #include <unicode/locid.h>
 #include <unicode/unistr.h>
 #include <wx/clipbrd.h>
+#include <wx/control.h>
 #include <wx/filedlg.h>
+#include <wx/filename.h>
+#include <wx/frame.h>
+#include <wx/menu.h>
 #include <wx/stdpaths.h>
 #include <wx/window.h>
+
+namespace {
+
+bool LabelHasMnemonic(const wxString &label, wxUniChar target) {
+	for (size_t pos = label.find('&'); pos != wxString::npos; pos = label.find('&', pos + 1)) {
+		if (pos + 1 >= label.size()) break;
+		if (label[pos + 1] == '&') {
+			++pos;
+			continue;
+		}
+		return wxTolower(label[pos + 1]) == target;
+	}
+	return false;
+}
+
+bool WindowTreeHasMnemonic(wxWindow *window, wxUniChar target) {
+	if (!window) return false;
+
+	if (auto *control = dynamic_cast<wxControl *>(window)) {
+		if (LabelHasMnemonic(control->GetLabel(), target))
+			return true;
+	}
+
+	for (auto *child : window->GetChildren()) {
+		if (WindowTreeHasMnemonic(child, target))
+			return true;
+	}
+
+	return false;
+}
+
+}
 
 #ifdef __APPLE__
 #include <libaegisub/util_osx.h>
@@ -76,8 +120,9 @@ wxString PrettySize(int bytes) {
 	return agi::wxformat(fmt, size) + " " + suffix[i];
 }
 
-std::string float_to_string(double val) {
-	std::string s = agi::format("%.3f", val);
+std::string float_to_string(double val, int precision) {
+	std::string fmt = "%." + std::to_string(precision) + "f";
+	std::string s = agi::format(fmt, val);
 	size_t pos = s.find_last_not_of("0");
 	if (pos != s.find(".")) ++pos;
 	s.erase(begin(s) + pos, end(s));
@@ -95,19 +140,72 @@ int SmallestPowerOf2(int x) {
 	return x;
 }
 
+bool IsCharRTL(wxChar character) {
+	hb_unicode_funcs_t* unicode_funcs = hb_unicode_funcs_get_default();
+	hb_script_t script = hb_unicode_script(unicode_funcs, character);
+	return hb_script_get_horizontal_direction(script) == HB_DIRECTION_RTL;
+}
+
 #ifndef __WXMAC__
 void RestartAegisub() {
 	config::opt->Flush();
-
-#if defined(__WXMSW__)
-	wxExecute("\"" + wxStandardPaths::Get().GetExecutablePath() + "\"");
-#else
-	wxExecute(wxStandardPaths::Get().GetExecutablePath());
-#endif
+	// 以 argv 数组形式执行，避免路径含空格/特殊字符时的命令行解析问题
+	const wxString exe_path = wxStandardPaths::Get().GetExecutablePath();
+	const wxChar *restart_argv[] = { exe_path.t_str(), nullptr };
+	wxExecute(restart_argv);
 }
 #endif
 
-bool ForwardMouseWheelEvent(wxWindow *source, wxMouseEvent &evt) {
+bool AegiKitOptionBool(std::string const &key, bool def)
+{
+	namespace fs = std::filesystem;
+
+	// AegiKit.ini 固定在 Aegisub.exe 同目录
+	static const fs::path ini_path = [] {
+		wxFileName exe(wxStandardPaths::Get().GetExecutablePath());
+		exe.SetFullName("AegiKit.ini");
+		return fs::path(from_wx(exe.GetFullPath()));
+	}();
+
+	// 按修改时间缓存解析结果，允许高频调用
+	static bool cache_valid = false;
+	static fs::file_time_type cache_time {};
+	static std::vector<std::pair<std::string, bool>> cache_values;
+
+	std::error_code ec;
+	const auto mtime = fs::last_write_time(ini_path, ec);
+	if (ec) return def;
+
+	if (!cache_valid || mtime != cache_time) {
+		cache_time = mtime;
+		cache_valid = true;
+		cache_values.clear();
+
+		std::ifstream file(ini_path);
+		std::string line;
+		while (std::getline(file, line)) {
+			while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t'))
+				line.pop_back();
+			const auto pos = line.find('=');
+			if (pos == std::string::npos) continue;
+			std::string name = line.substr(0, pos);
+			while (!name.empty() && (name.back() == ' ' || name.back() == '\t')) name.pop_back();
+			const std::string value = line.substr(pos + 1);
+			cache_values.emplace_back(std::move(name), value == "1");
+		}
+	}
+
+	for (auto const& kv : cache_values)
+		if (kv.first == key) return kv.second;
+	return def;
+}
+
+bool ForwardMouseWheelEvent([[maybe_unused]] wxWindow *source, [[maybe_unused]] wxMouseEvent &evt) {
+	// ForwardMouseWheelEvent is needed on Windows 8 and earlier because mouse wheel events
+	// are sent to the focused window rather than the window under the cursor on these versions.
+	// However, it breaks scrolling on other platforms, in particular on Wayland.
+	// After the next stable release we will drop support for Windows 8, but for now we just restrict this logic to Windows.
+#ifdef __WXMSW__
 	wxWindow *target = wxFindWindowAtPoint(wxGetMousePosition());
 	if (!target || target == source) return true;
 
@@ -121,6 +219,70 @@ bool ForwardMouseWheelEvent(wxWindow *source, wxMouseEvent &evt) {
 	target->GetEventHandler()->ProcessEvent(evt);
 	evt.Skip(false);
 	return false;
+#else
+	return true;
+#endif
+}
+
+bool HasReservedMnemonic(wxWindow *window, int key_code) {
+	const wxUniChar target = wxTolower(static_cast<wchar_t>(key_code));
+	auto *top = wxGetTopLevelParent(window);
+	if (!top) return false;
+
+	if (auto *frame = wxDynamicCast(top, wxFrame)) {
+		if (auto *menu_bar = frame->GetMenuBar()) {
+			for (size_t i = 0; i < menu_bar->GetMenuCount(); ++i) {
+				if (LabelHasMnemonic(menu_bar->GetMenuLabel(i), target))
+					return true;
+			}
+		}
+		return false;
+	}
+
+	return WindowTreeHasMnemonic(top, target);
+}
+
+bool HandleHotkeysOnPrintableKey(wxKeyEvent &event, agi::Context *context, std::initializer_list<std::string_view> contexts) {
+	const int unicode_key = event.GetUnicodeKey();
+	const int key_code = event.GetKeyCode();
+	const bool is_printable_char = unicode_key >= WXK_SPACE || (key_code >= WXK_SPACE && key_code < 127);
+	if (!is_printable_char)
+		return false;
+
+	for (auto hotkey_context : contexts) {
+		if (hotkey::check(hotkey_context, context, event))
+			return true;
+	}
+
+	return false;
+}
+
+void WindowImeBlocker::EnsureDisabled(wxWindow *window) {
+#ifdef __WXMSW__
+	if (!window) return;
+
+	if (HWND hwnd = static_cast<HWND>(window->GetHandle())) {
+		if (reinterpret_cast<HWND>(hwnd_) == hwnd)
+			return;
+
+		hwnd_ = reinterpret_cast<std::uintptr_t>(hwnd);
+		himc_ = reinterpret_cast<std::uintptr_t>(ImmAssociateContext(hwnd, nullptr));
+	}
+#else
+	(void)window;
+#endif
+}
+
+void WindowImeBlocker::Restore() {
+#ifdef __WXMSW__
+	HWND hwnd = reinterpret_cast<HWND>(hwnd_);
+	HIMC himc = reinterpret_cast<HIMC>(himc_);
+	if (hwnd && himc && IsWindow(hwnd))
+		ImmAssociateContext(hwnd, himc);
+#endif
+
+	hwnd_ = 0;
+	himc_ = 0;
 }
 
 std::string GetClipboard() {
@@ -163,10 +325,10 @@ void CleanCache(agi::fs::path const& directory, std::string const& file_type, ui
 	max_size <<= 20;
 	if (max_files == 0)
 		max_files = std::numeric_limits<uint64_t>::max();
-	queue->Async([=]{
+	queue->Async([directory, file_type, max_size, max_files]{
 		LOG_D("utils/clean_cache") << "cleaning " << directory/file_type;
 		uint64_t total_size = 0;
-		using cache_item = std::pair<int64_t, agi::fs::path>;
+		using cache_item = std::pair<std::filesystem::file_time_type, agi::fs::path>;
 		std::vector<cache_item> cachefiles;
 		for (auto const& file : agi::fs::DirectoryIterator(directory, file_type)) {
 			agi::fs::path path = directory/file;
@@ -213,11 +375,6 @@ void CleanCache(agi::fs::path const& directory, std::string const& file_type, ui
 void AddFullScreenButton(wxWindow *) { }
 void SetFloatOnParent(wxWindow *) { }
 
-// OS X implementation in retina_helper.mm
-RetinaHelper::RetinaHelper(wxWindow *) { }
-RetinaHelper::~RetinaHelper() { }
-int RetinaHelper::GetScaleFactor() const { return 1; }
-
 // OS X implementation in scintilla_ime.mm
 namespace osx { namespace ime {
 	void inject(wxStyledTextCtrl *) { }
@@ -231,7 +388,7 @@ wxString FontFace(std::string opt_prefix) {
 	auto value = OPT_GET(opt_prefix)->GetString();
 #ifdef __WXOSX_COCOA__
 	if (value.empty()) {
-		auto default_font = CTFontCreateUIFontForLanguage(kCTFontUserFontType, 0, nullptr);
+		auto default_font = CTFontCreateUIFontForLanguage(kCTFontUIFontUser, 0, nullptr);
 		auto default_font_name = CTFontCopyPostScriptName(default_font);
 		CFRelease(default_font);
 
@@ -255,7 +412,7 @@ static agi::fs::path FileSelector(wxString const& message, std::string const& op
 	wxString path;
 	if (!option_name.empty())
 		path = to_wx(OPT_GET(option_name)->GetString());
-	agi::fs::path filename = wxFileSelector(message, path, to_wx(default_filename), to_wx(default_extension), to_wx(wildcard), flags, parent).wx_str();
+	agi::fs::path filename = from_wx(wxFileSelector(message, path, to_wx(default_filename), to_wx(default_extension), to_wx(wildcard), flags, parent));
 	if (!filename.empty() && !option_name.empty())
 		OPT_SET(option_name)->SetString(filename.parent_path().string());
 	return filename;
@@ -275,7 +432,7 @@ wxString LocalizedLanguageName(wxString const& lang) {
 		icu::UnicodeString ustr;
 		iculoc.getDisplayName(iculoc, ustr);
 #ifdef _MSC_VER
-		return wxString(ustr.getBuffer());
+		return wxString((const wchar_t*)ustr.getBuffer());
 #else
 		std::string utf8;
 		ustr.toUTF8String(utf8);

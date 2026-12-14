@@ -29,22 +29,36 @@
 
 #pragma once
 
-#include <libaegisub/fs_fwd.h>
+#include <libaegisub/fs.h>
 
 #include <cstdint>
+#include <initializer_list>
 #include <string>
 
 #include <wx/bitmap.h>
 #include <wx/string.h>
 
+#include <hb.h>
+
+namespace agi {
+	struct Context;
+}
+
+class wxFrame;
 class wxKeyEvent;
+class wxMenu;
 class wxMouseEvent;
 class wxStyledTextCtrl;
 class wxWindow;
 
+const std::string LRT_MARK = "\u202A";
+const std::string RTL_MARK = "\u202B";
+
+bool IsCharRTL(wxChar c);
+
 wxString PrettySize(int bytes);
 
-std::string float_to_string(double val);
+std::string float_to_string(double val, int precision = 3);
 
 /// @brief Get the smallest power of two that is greater or equal to x
 ///
@@ -62,11 +76,51 @@ void AddFullScreenButton(wxWindow *window);
 
 void SetFloatOnParent(wxWindow *window);
 
+/// @brief 判断按键是否应保留给助记键系统处理
+/// @param window 当前控件
+/// @param key_code 按键码
+/// @return 命中需保留的助记键时返回 true
+bool HasReservedMnemonic(wxWindow *window, int key_code);
+
+/// @brief 对可打印字符按键执行一组热键上下文检查
+/// @param event 当前按键事件
+/// @param context 当前项目上下文
+/// @param contexts 需要依次检查的热键上下文列表
+/// @return 命中并执行任一热键时返回 true
+bool HandleHotkeysOnPrintableKey(wxKeyEvent &event, agi::Context *context, std::initializer_list<std::string_view> contexts);
+
+/// @brief Windows 下为非文本控件临时禁用 IME 输入法上下文
+///
+/// 某些接收可打印键热键的非文本控件（例如字幕列表、视频/音频视图）在启用 IME 时，
+/// Shift+字符等组合可能先被输入法截获，导致热键无法进入 wx 事件分发。
+/// 该辅助类在窗口获得焦点或初始化时分离 IME 上下文，并在对象销毁时尽力恢复。
+class WindowImeBlocker {
+	std::uintptr_t hwnd_ = 0;
+	std::uintptr_t himc_ = 0;
+
+public:
+	/// @brief 确保目标窗口已禁用 IME
+	/// @param window 需要保护的窗口
+	void EnsureDisabled(wxWindow *window);
+
+	/// @brief 恢复此前分离的 IME 上下文
+	void Restore();
+};
+
 /// Forward a mouse wheel event to the window under the mouse if needed
 /// @param source The initial target of the wheel event
 /// @param evt The event
 /// @return Should the calling code process the event?
 bool ForwardMouseWheelEvent(wxWindow *source, wxMouseEvent &evt);
+
+/// @brief 读取 AegiKit.ini 里的布尔开关
+///
+/// AegiKit.ini 由 AegiKit 写在 Aegisub.exe 同目录，Mod 版据此决定行为。
+/// 内部按文件修改时间缓存，可以高频调用（例如滚轮滚动时）。
+/// @param key 键名（不含等号）
+/// @param def 文件不存在或没有该键时的默认值
+/// @return 开关状态
+bool AegiKitOptionBool(std::string const &key, bool def);
 
 /// Clean up the given cache directory, limiting the size to max_size
 /// @param directory Directory to clean
@@ -78,19 +132,11 @@ void CleanCache(agi::fs::path const& directory, std::string const& file_type, ui
 /// @brief Templated abs() function
 template <typename T> T tabs(T x) { return x < 0 ? -x : x; }
 
-/// Get the middle value of a, b, and c (i.e. clamp b to [a,c])
-/// @precondition a <= c
-template<typename T> inline T mid(T a, T b, T c) {
-	return a > b ? a : (b > c ? c : b);
-}
-
 /// Get the text contents of the clipboard, or empty string on failure
 std::string GetClipboard();
 /// Try to set the clipboard to the given string
 void SetClipboard(std::string const& new_value);
 void SetClipboard(wxBitmap const& new_value);
-
-#define countof(array) (sizeof(array) / sizeof(array[0]))
 
 wxString FontFace(std::string opt_prefix);
 

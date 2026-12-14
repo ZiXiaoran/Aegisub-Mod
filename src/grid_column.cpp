@@ -21,11 +21,14 @@
 #include "compat.h"
 #include "include/aegisub/context.h"
 #include "options.h"
+#include "theme.h"
 #include "video_controller.h"
+#include "fold_controller.h"
 
 #include <libaegisub/character_count.h>
 
 #include <wx/dc.h>
+#include <wx/settings.h>
 
 void WidthHelper::Age() {
 	for (auto it = begin(widths), e = end(widths); it != e; ) {
@@ -111,6 +114,8 @@ struct GridColumnLineNumber final : GridColumn {
 	}
 
 	int Width(const agi::Context *c, WidthHelper &helper) const override {
+		if (c->ass->Events.empty())
+			return helper("1");
 		return helper(Value(&c->ass->Events.back()));
 	}
 };
@@ -124,6 +129,51 @@ T max_value(T AssDialogueBase::*field, EntryList<AssDialogue> const& lines) {
 	}
 	return value;
 }
+
+struct GridColumnFolds final : GridColumn {
+	COLUMN_HEADER(_(" >"))
+	COLUMN_DESCRIPTION(_("Folds"))
+	bool Centered() const override { return false; }
+
+	wxString Value(const AssDialogue *d, const agi::Context *) const override {
+		std::string value;
+		if (d->Fold.hasFold()) {
+			if (!d->Fold.isEnd()) {
+				value = d->Fold.isFolded() ? ">" : "v";
+			} else if (!d->Fold.isFolded()) {
+				value = "-";
+			}
+			while (d->Fold.getFoldOpener()) {
+				d = d->Fold.getFoldOpener();
+				value = " " + value;
+			}
+		}
+		return " " + value;
+	}
+
+	bool OnMouseEvent(AssDialogue *d, agi::Context *c, wxMouseEvent &event) const override {
+		if ((event.LeftDown() || event.LeftDClick()) && !event.ShiftDown() && !event.CmdDown() && !event.AltDown()) {
+			if (d->Fold.hasFold() && !d->Fold.isEnd()) {
+				c->foldController->ToggleFoldsAt({d});
+				return true;
+			}
+		}
+		return false;
+	}
+
+	int Width(const agi::Context *c, WidthHelper &helper) const override {
+		int maxdepth = c->foldController->GetMaxDepth();
+		if (maxdepth == 0) {
+			return 0;
+		}
+		std::string maxentry;
+		for (int i = 0; i < maxdepth; i++) {
+			maxentry += " ";
+		}
+		maxentry += ">";
+		return helper(maxentry);
+	}
+};
 
 struct GridColumnLayer final : GridColumn {
 	COLUMN_HEADER(_("L"))
@@ -158,10 +208,15 @@ struct GridColumnStartTime final : GridColumnTime {
 	}
 
 	int Width(const agi::Context *c, WidthHelper &helper) const override {
-		if (!by_frame)
-			return helper(wxS("0:00:00.00"));
-		int frame = c->videoController->FrameAtTime(max_value(&AssDialogue::Start, c->ass->Events), agi::vfr::START);
-		return helper(std::to_wstring(frame));
+		agi::Time max_time = max_value(&AssDialogue::Start, c->ass->Events);
+		std::string value = by_frame ? std::to_string(c->videoController->FrameAtTime(max_time, agi::vfr::START)) : max_time.GetAssFormatted();
+
+		for (char &c : value) {
+			if (c >= '0' && c <= '9')
+				c = '0';
+		}
+
+		return helper(value);
 	}
 };
 
@@ -176,10 +231,15 @@ struct GridColumnEndTime final : GridColumnTime {
 	}
 
 	int Width(const agi::Context *c, WidthHelper &helper) const override {
-		if (!by_frame)
-			return helper(wxS("0:00:00.00"));
-		int frame = c->videoController->FrameAtTime(max_value(&AssDialogue::End, c->ass->Events), agi::vfr::END);
-		return helper(std::to_wstring(frame));
+		agi::Time max_time = max_value(&AssDialogue::End, c->ass->Events);
+		std::string value = by_frame ? std::to_string(c->videoController->FrameAtTime(max_time, agi::vfr::END)) : max_time.GetAssFormatted();
+
+		for (char &c : value) {
+			if (c >= '0' && c <= '9')
+				c = '0';
+		}
+
+		return helper(value);
 	}
 };
 
@@ -201,7 +261,7 @@ struct GridColumnStyle final : GridColumn {
 	COLUMN_DESCRIPTION(_("Style"))
 	bool Centered() const override { return false; }
 
-	wxString Value(const AssDialogue *d, const agi::Context *c) const override {
+	wxString Value(const AssDialogue *d, const agi::Context *) const override {
 		return to_wx(d->Style);
 	}
 
@@ -288,7 +348,8 @@ class GridColumnCPS final : public GridColumn {
 	const agi::OptionValue *ignore_punctuation = OPT_GET("Subtitle/Character Counter/Ignore Punctuation");
 	const agi::OptionValue *cps_warn = OPT_GET("Subtitle/Character Counter/CPS Warning Threshold");
 	const agi::OptionValue *cps_error = OPT_GET("Subtitle/Character Counter/CPS Error Threshold");
-	const agi::OptionValue *bg_color = OPT_GET("Colour/Subtitle Grid/CPS Error");
+	const agi::OptionValue *disp_fmt = OPT_GET("Subtitle/Character Counter/Display Format");
+	const agi::OptionValue *col_align = OPT_GET("Subtitle/Character Counter/Column Alignment");
 
 public:
 	COLUMN_HEADER(_("CPS"))
@@ -296,11 +357,11 @@ public:
 	bool Centered() const override { return true; }
 	bool RefreshOnTextChange() const override { return true; }
 
-	wxString Value(const AssDialogue *d, const agi::Context *) const override {
+	wxString Value(const AssDialogue *, const agi::Context *) const override {
 		return wxS("");
 	}
 
-	int CPS(const AssDialogue *d) const {
+	double CPS(const AssDialogue *d) const {
 		int duration = d->End - d->Start;
 		auto const& text = d->Text.get();
 
@@ -313,32 +374,60 @@ public:
 		if (ignore_punctuation->GetBool())
 			ignore |= agi::IGNORE_PUNCTUATION;
 
-		return agi::CharacterCount(text, ignore) * 1000 / duration;
+		return agi::CharacterCount(text, ignore) * 1000. / duration;
 	}
 
-	int Width(const agi::Context *c, WidthHelper &helper) const override {
-		return helper(wxS("999"));
+	int Width(const agi::Context *, WidthHelper &helper) const override {
+		return helper(wxS("99.9"));
 	}
 
 	void Paint(wxDC &dc, int x, int y, const AssDialogue *d, const agi::Context *) const override {
-		int cps = CPS(d);
-		if (cps < 0 || cps > 100) return;
+		double cps = CPS(d);
+		if (cps < 0) return;
 
-		wxString str = std::to_wstring(cps);
-		wxSize ext = dc.GetTextExtent(str);
+		double round_cps;
+		wxString str;
+		if (disp_fmt->GetInt() == 0 || (disp_fmt->GetInt() == 2 && cps >= 10)) {
+			round_cps = std::lround(cps);
+			if (round_cps >= 100) return;
+			str = std::to_wstring(int(round_cps));
+		} else {
+			round_cps = std::round(cps*10) / 10.0;
+			if (round_cps >= 100) return;
+			if (round_cps >= 10)
+				str = std::to_wstring(round_cps).substr(0, 4);
+			else
+				str = std::to_wstring(round_cps).substr(0, 3);
+		}
+
+		wxSize ext;
+		int w0 = dc.GetTextExtent(wxString(L"0")).GetWidth();
+		if (col_align->GetInt() == 0 || (disp_fmt->GetInt() != 2 && round_cps >= 10))
+			ext = dc.GetTextExtent(str);
+		else {
+			wxString str0;
+			if (cps >= 10)
+				str0 = str + wxString(L".0");
+			else
+				str0 = wxString(L"0") + str;
+			ext = dc.GetTextExtent(str0);
+		}
+
 		auto tc = dc.GetTextForeground();
 
-		int cps_min = cps_warn->GetInt();
-		int cps_max = std::max<int>(cps_min, cps_error->GetInt());
+		double cps_min = cps_warn->GetDouble();
+		double cps_max = std::max<float>(cps_min, cps_error->GetDouble());
 		if (cps > cps_min) {
-			double alpha = std::min((double)(cps - cps_min + 1) / (cps_max - cps_min + 1), 1.0);
-			dc.SetBrush(wxBrush(blend(to_wx(bg_color->GetColor()), dc.GetBrush().GetColour(), alpha)));
+			double alpha = std::min((cps - cps_min + 1) / (cps_max - cps_min + 1), 1.0);
+			dc.SetBrush(wxBrush(blend(GetThemeColour("Colour/Subtitle Grid/CPS Error"), dc.GetBrush().GetColour(), alpha)));
 			dc.SetPen(*wxTRANSPARENT_PEN);
 			dc.DrawRectangle(x, y + 1, width, ext.GetHeight() + 3);
-			dc.SetTextForeground(blend(*wxBLACK, tc, alpha));
+			dc.SetTextForeground(blend(wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOWTEXT), tc, alpha));
 		}
 
 		x += (width + 2 - ext.GetWidth()) / 2;
+		if (col_align->GetInt() == 1 && round_cps < 10)
+			x += w0;
 		dc.DrawText(str, x, y + 2);
 		dc.SetTextForeground(tc);
 	}
@@ -394,7 +483,7 @@ public:
 		return str;
 	}
 
-	int Width(const agi::Context *c, WidthHelper &helper) const override {
+	int Width(const agi::Context *, WidthHelper &) const override {
 		return 5000;
 	}
 };
@@ -409,6 +498,7 @@ std::unique_ptr<GridColumn> make() {
 std::vector<std::unique_ptr<GridColumn>> GetGridColumns() {
 	std::vector<std::unique_ptr<GridColumn>> ret;
 	ret.push_back(make<GridColumnLineNumber>());
+	ret.push_back(make<GridColumnFolds>());
 	ret.push_back(make<GridColumnLayer>());
 	ret.push_back(make<GridColumnStartTime>());
 	ret.push_back(make<GridColumnEndTime>());

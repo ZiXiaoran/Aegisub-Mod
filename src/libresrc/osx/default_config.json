@@ -16,7 +16,8 @@
 		"Save Charset" : "UTF-8",
 		"Save UI State" : true,
 		"Show Toolbar" : true,
-		"Toolbar Icon Size" : 16
+		"Toolbar Icon Size" : 16,
+		"Dark Mode" : 0
 	},
 
 
@@ -28,7 +29,7 @@
 		},
 		"Cache" : {
 			"HD" : {
-				"Location" : "default",
+				"Location" : "default"
 			},
 			"Type" : 1
 		},
@@ -66,12 +67,13 @@
 		"Next Line on Commit" : true,
 		"Player" : "",
 		"Plays When Stepping Video" : false,
-		"Provider" : "ffmpegsource",
+		"Provider" : "FFmpegSource",
 		"Renderer" : {
 			"Spectrum" : {
 				"Cutoff" : 0,
 				"Memory Max" : 128,
-				"Quality" : 1
+				"Quality" : 1,
+				"FreqCurve" : 0
 			}
 		},
 		"Snap" : {
@@ -212,7 +214,9 @@
 				"Comment" : "rgb(216, 222, 245)",
 				"Inframe" : "rgb(255, 253, 234)",
 				"Selected Comment" : "rgb(211, 238, 238)",
-				"Selection" : "rgb(206, 255, 231)"
+				"Selection" : "rgb(206, 255, 231)",
+				"Open Fold" : "rgb(235, 235, 235)",
+				"Closed Fold" : "rgb(200, 200, 200)"
 			},
 			"Collision" : "rgb(255,0,0)",
 			"CPS Error" : "rgb(255,0,0)",
@@ -228,7 +232,9 @@
 				"Background" : {
 					"Brackets" : "",
 					"Comment" : "",
-					"Drawing" : "",
+					"Drawing Command" : "",
+					"Drawing X" : "",
+					"Drawing Y" : "",
 					"Error" : "rgb(255, 200, 200)",
 					"Karaoke Template" : "",
 					"Karaoke Variable" : "",
@@ -241,7 +247,9 @@
 				"Bold" : {
 					"Brackets" : false,
 					"Comment" : true,
-					"Drawing" : true,
+					"Drawing Command" : true,
+					"Drawing X" : false,
+					"Drawing Y" : false,
 					"Error" : false,
 					"Karaoke Template" : true,
 					"Karaoke Variable" : true,
@@ -251,9 +259,14 @@
 					"Slashes" : false,
 					"Tags" : true
 				},
+				"Underline": {
+					"Drawing Endpoint": true
+				},
 				"Brackets" : "rgb(20, 50, 255)",
 				"Comment" : "rgb(0,0,0)",
-				"Drawing" : "rgb(0,0,0)",
+				"Drawing Command" : "rgb(0,0,0)",
+				"Drawing X" : "rgb(90,40,40)",
+				"Drawing Y" : "rgb(40,90,40)",
 				"Error" : "rgb(200, 0, 0)",
 				"Karaoke Template" : "rgb(128, 0, 192)",
 				"Karaoke Variable" : "rgb(128, 0, 192)",
@@ -302,7 +315,8 @@
 			"Timecodes" : "",
 			"Video" : ""
 		},
-		"Screenshot" : "?video"
+		"Screenshot" : "?video",
+		"ClipExport" : ""
 	},
 
 
@@ -331,12 +345,19 @@
 				"Sample Rate" : 0
 			},
 			"FFmpegSource" : {
-				"Decode Error Handling" : "ignore"
+				"Decode Error Handling" : "ignore",
+				"Downmix" : false
+			},
+			"BestSource": {
+				"Max Cache Size" : 100,
+				"Aegisub Cache" : true
+			},
+			"VapourSynth" : {
+				"Default Script" : "# This default script will load an audio file using BestSource.\n# It requires the `bs` plugin.\n\nimport vapoursynth as vs\nimport aegisub_vs as a\na.set_paths(locals())\n\na.ensure_plugin(\"bs\", \"BestSource\", \"To use Aegisub's default audio loader, the `bs` plugin for VapourSynth must be installed\")\nvs.core.bs.AudioSource(source=filename).set_output()"
 			}
 		},
 		"Avisynth" : {
-			"Allow Ancient" : false,
-			"Memory Max" : 64
+			"Memory Max" : 1024
 		},
 		"FFmpegSource" : {
 			"Cache" : {
@@ -346,13 +367,42 @@
 			"Index All Tracks" : true,
 			"Log Level" : "quiet"
 		},
+		"BestSource" : {
+			"Cache" : {
+				"Files" : 100,
+				"Size" : 42
+			}
+		},
+		"VapourSynth" : {
+			"Autoload User Plugins": true,
+			"Cache" : {
+				"Files" : 500,
+				"Size" : 1000
+			}
+		},
 		"Video" : {
 			"Cache" : {
 				"Size" : 32
 			},
+			"Smart ABB" : false,
 			"FFmpegSource" : {
+				"ABB" : 0,
+				"HW hw_name" : "dxva2",
 				"Decoding Threads" : -1,
 				"Unsafe Seeking" : false
+			},
+			"BestSource" : {
+				"ABB" : 0,
+				"Max Cache Size" : 1024,
+				"Threads" : 0,
+				"Apply RFF": true,
+				"Seek Preroll" : 12,
+				"HW hw_name" : "none"
+			},
+			"VapourSynth" : {
+				"Log Level": "Information",
+				"ABB": 0,
+				"Default Script" : "# This default script will load a video file using LWLibavSource.\n# It requires the `lsmas` plugin.\n# See ?data/automation/vapoursynth/aegisub_vs.py for more information.\n\nimport vapoursynth as vs\nimport time\nimport aegisub_vs as a\na.set_paths(locals())\n\nclip, videoinfo = a.wrap_lwlibavsource(filename, padding)\nclip.set_output()\n__aegi_timecodes = videoinfo[\"timecodes\"]\n__aegi_keyframes = videoinfo[\"keyframes\"]\n__aegi_padding_top = videoinfo.get(\"padding_top\", 0)\n__aegi_padding_bottom = videoinfo.get(\"padding_bottom\", 0)\n__aegi_hw_decode_active = videoinfo.get(\"hw_decode_active\", 0)\n__aegi_hw_decode_requested = videoinfo.get(\"hw_decode_requested\", 0)\n# Backward-compatible alias (legacy __aegi_hw_decode expects 0 or 1)\n__aegi_hw_decode = videoinfo.get(\"hw_decode\", 0)\n\n# Uncomment this line to make Aegisub look for a keyframes file for the video, or ask to detect keyframes on scene changes if no file was found.\n# You can also change the GenKeyframesMode. Valid values are NEVER, ALWAYS, and ASK.\n#__aegi_keyframes = a.get_keyframes(filename, clip, __aegi_keyframes, generate=a.GenKeyframesMode.ASK)\n\n# Check if the file has an audio track. This requires the `bs` plugin.\n__aegi_hasaudio = 1 if a.check_audio(filename) else 0"
 			}
 		}
 	},
@@ -371,6 +421,7 @@
 			"Width" : 1280
 		},
 		"Edit Box" : {
+			"Soft Line Break": false,
 			"Font Face" : "",
 			"Font Size" : 13
 		},
@@ -389,6 +440,7 @@
 			"Syntax" : true
 		},
 		"Provider" : "libass",
+		"Show Original": false,
 		"Time Edit" : {
 			"Insert Mode" : true
 		}
@@ -414,16 +466,16 @@
 			"Translate Alignments" : true
 		},
 		"MicroDVD": {
-			"Default Style Catalog": "Default",
+			"Default Style Catalog": "Default"
 		},
 		"SRT": {
-			"Default Style Catalog": "Default",
+			"Default Style Catalog": "Default"
 		},
 		"TTXT": {
-			"Default Style Catalog": "Default",
+			"Default Style Catalog": "Default"
 		},
 		"TXT": {
-			"Default Style Catalog": "Default",
+			"Default Style Catalog": "Default"
 		}
 	},
 
@@ -448,6 +500,7 @@
 				"X" : -1,
 				"Y" : -1
 			},
+			"Restrict to Window" : false,
 			"Maximized" : false
 		},
 		"Fonts Collector" : {
@@ -514,6 +567,10 @@
 			"Skip Comments" : false,
 			"Skip Uppercase" : false
 		},
+		"Font Chooser" : {
+			"Preview Text" : "巴山楚水凄凉地，responsibility",
+			"Quick Preview" : false
+		},
 		"Style Editor" : {
 			"Last" : {
 				"Height" : -1,
@@ -522,7 +579,7 @@
 				"Y" : -1
 			},
 			"Maximized" : false,
-			"Preview Text" : "Aegisub\\N0123 月語"
+			"Preview Text" : "Aegisub\\N0123 日本語"
 		},
 		"Style Manager" : {
 			"Last" : {
@@ -574,7 +631,20 @@
 			"Skip Whitespace" : true
 		},
 		"Visual" : {
+			"Font Face": "Verdana",
+			"Font Size": 12,
+			"Perspective": {
+				"Outer": false,
+				"Outer Locked": false,
+				"Grid": false,
+				"Org Mode": 0
+			},
+			"Shape Handle Size": 3,
 			"Autohide": false
+		},
+		"Align to Video" : {
+			"Tolerance" : 20,
+			"Maximized" : true
 		}
 	},
 
@@ -584,6 +654,8 @@
 	},
 
 	"Video" : {
+		"Disable Scroll Zoom" : false,
+		"Reverse Zoom" : false,
 		"Default Zoom" : 7,
 		"Detached" : {
 			"Enabled" : false,
@@ -594,7 +666,7 @@
 			"Maximized" : false
 		},
 		"Dummy" : {
-			"FPS" : 23.975999999999999091,
+			"FPS String" : "24000/1001",
 			"Last" : {
 				"Height" : 720,
 				"Length" : 40000,
@@ -605,12 +677,14 @@
 		"Last Script Resolution Mismatch Choice" : 2,
 		"Open Audio" : true,
 		"Overscan Mask" : false,
-		"Provider" : "ffmpegsource",
+		"Provider" : "FFmpegSource",
 		"Script Resolution Mismatch" : 1,
 		"Slider" : {
 			"Fast Jump Step" : 10,
 			"Show Keyframes" : true
 		},
-		"Subtitle Sync" : true
+		"Subtitle Sync" : true,
+		"Default to Video Zoom": false,
+		"Prefetch" : false
 	}
 }

@@ -36,6 +36,7 @@
 #include <libaegisub/format_path.h>
 #include <libaegisub/fs.h>
 #include <libaegisub/path.h>
+
 #include <libaegisub/util.h>
 
 #include <wx/msgdlg.h>
@@ -101,7 +102,7 @@ struct SubsController::UndoInfo {
 		Selection new_sel;
 
 		for (auto const& info : script_info)
-			c->ass->Info.push_back(*new AssInfo(info.first, info.second));
+			c->ass->Info.emplace_back(info.first, info.second);
 		for (auto const& style : styles)
 			c->ass->Styles.push_back(*new AssStyle(style));
 		c->ass->Attachments = attachments;
@@ -150,9 +151,9 @@ SubsController::SubsController(agi::Context *context)
 , autosave_queue(agi::dispatch::Create())
 {
 	autosave_timer_changed(&autosave_timer);
-	OPT_SUB("App/Auto/Save", [=] { autosave_timer_changed(&autosave_timer); });
-	OPT_SUB("App/Auto/Save Every Seconds", [=] { autosave_timer_changed(&autosave_timer); });
-	autosave_timer.Bind(wxEVT_TIMER, [=](wxTimerEvent&) { AutoSave(); });
+	autosave_opt_connection = OPT_SUB("App/Auto/Save", [this] { autosave_timer_changed(&autosave_timer); });
+	autosave_interval_connection = OPT_SUB("App/Auto/Save Every Seconds", [this] { autosave_timer_changed(&autosave_timer); });
+	autosave_timer.Bind(wxEVT_TIMER, [this](wxTimerEvent&) { AutoSave(); });
 }
 
 SubsController::~SubsController() {
@@ -161,11 +162,11 @@ SubsController::~SubsController() {
 }
 
 void SubsController::SetSelectionController(SelectionController *selection_controller) {
-	active_line_connection = context->selectionController->AddActiveLineListener(&SubsController::OnActiveLineChanged, this);
-	selection_connection = context->selectionController->AddSelectionListener(&SubsController::OnSelectionChanged, this);
+	active_line_connection = selection_controller->AddActiveLineListener(&SubsController::OnActiveLineChanged, this);
+	selection_connection = selection_controller->AddSelectionListener(&SubsController::OnSelectionChanged, this);
 }
 
-ProjectProperties SubsController::Load(agi::fs::path const& filename, std::string charset) {
+ProjectProperties SubsController::Load(agi::fs::path const& filename, const char *charset) {
 	AssFile temp;
 
 	SubtitleFormat::GetReader(filename, charset)->ReadFile(&temp, filename, context->project->Timecodes(), charset);
@@ -197,7 +198,7 @@ ProjectProperties SubsController::Load(agi::fs::path const& filename, std::strin
 	return props;
 }
 
-void SubsController::Save(agi::fs::path const& filename, std::string const& encoding) {
+void SubsController::Save(agi::fs::path const& filename, const char *encoding) {
 	const SubtitleFormat *writer = SubtitleFormat::GetWriter(filename);
 	if (!writer)
 		throw agi::InvalidInputException("Unknown file type.");
@@ -209,7 +210,7 @@ void SubsController::Save(agi::fs::path const& filename, std::string const& enco
 		// Have to set this now for the sake of things that want to save paths
 		// relative to the script in the header
 		this->filename = filename;
-		context->path->SetToken("?script", filename.parent_path());
+		context->project->SetSubtitlesFilename(filename);
 
 		context->ass->CleanExtradata();
 		writer->WriteFile(context->ass.get(), filename, 0, encoding);
@@ -232,7 +233,15 @@ void SubsController::Close() {
 	AssFile blank;
 	blank.swap(*context->ass);
 	context->ass->LoadDefault(true, OPT_GET("Subtitle Format/ASS/Default Style Catalog")->GetString());
+	// 先 Commit 让 BaseGrid 等监听器把行缓存（vis_index_line_map）重建到新文件，
+	// 再切换选中/活动行，若顺序颠倒，BaseGrid::OnActiveLineChanged 的
+	// MakeRowVisible 会用指向旧文件行的悬空缓存，且旧行已不在 Events 中，
+	// Commit 信号链访问 selection 时旧行对象仍存活（blank 作用域内），是安全的
 	context->ass->Commit("", AssFile::COMMIT_NEW);
+	if (!context->ass->Events.empty()) {
+		auto line = &*context->ass->Events.begin();
+		context->selectionController->SetSelectionAndActive({line}, line);
+	}
 	FileOpen(filename);
 }
 
@@ -262,7 +271,7 @@ void SubsController::AutoSave() {
 
 	auto name = filename.filename();
 	if (name.empty())
-		name = "Untitled";
+		name = from_wx(_("Untitled"));
 
 	autosaved_commit_id = commit_id;
 	auto frame = context->frame;
@@ -279,10 +288,10 @@ void SubsController::AutoSave() {
 			msg = fmt_tl("File backup saved as \"%s\".", path);
 		}
 		catch (const agi::Exception& err) {
-			msg = to_wx("Exception when attempting to autosave file: " + err.GetMessage());
+			msg = _("Exception when attempting to autosave file: ") + to_wx(err.GetMessage());
 		}
 		catch (...) {
-			msg = "Unhandled exception when attempting to autosave file.";
+			msg = _("Unhandled exception when attempting to autosave file.");
 		}
 
 		agi::dispatch::Main().Async([frame, msg] {
@@ -313,7 +322,9 @@ void SubsController::OnCommit(AssFileCommit c) {
 	commit_id = next_commit_id++;
 	// Allow coalescing only if it's the last change and the file has not been
 	// saved since the last change
-	if (commit_id == *c.commit_id+1 && redo_stack.empty() && saved_commit_id+1 != commit_id) {
+	// 注意：Close()/Load() 清空 undo 栈后可能提交空 message 的 Commit，
+	// 此时栈为空，back()/pop_back() 是未定义行为，必须跳过合并
+	if (!undo_stack.empty() && commit_id == *c.commit_id+1 && redo_stack.empty() && saved_commit_id+1 != commit_id) {
 		// If only one line changed just modify it instead of copying the file
 		if (c.single_line && c.single_line->Group() == AssEntryGroup::DIALOGUE) {
 			for (auto& diag : undo_stack.back().events) {
@@ -389,11 +400,11 @@ void SubsController::Redo() {
 }
 
 wxString SubsController::GetUndoDescription() const {
-	return IsUndoStackEmpty() ? "" : undo_stack.back().undo_description;
+	return IsUndoStackEmpty() ? wxString() : undo_stack.back().undo_description;
 }
 
 wxString SubsController::GetRedoDescription() const {
-	return IsRedoStackEmpty() ? "" : redo_stack.back().undo_description;
+	return IsRedoStackEmpty() ? wxString() : redo_stack.back().undo_description;
 }
 
 agi::fs::path SubsController::Filename() const {
@@ -401,8 +412,8 @@ agi::fs::path SubsController::Filename() const {
 
 	// Apple HIG says "untitled" should not be capitalised
 #ifndef __WXMAC__
-	return _("Untitled").wx_str();
+	return from_wx(_("Untitled"));
 #else
-	return _("untitled").wx_str();
+	return from_wx(_("untitled"));
 #endif
 }

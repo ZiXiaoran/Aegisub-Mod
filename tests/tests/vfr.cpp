@@ -34,7 +34,7 @@ using namespace util;
 TEST(lagi_vfr, constructors_good) {
 	EXPECT_NO_THROW(Framerate(1.));
 	EXPECT_NO_THROW(Framerate(Framerate(1.)));
-	EXPECT_NO_THROW(Framerate({ 0, 10 }));
+	EXPECT_NO_THROW(Framerate(std::initializer_list<int>({ 0, 10 })));
 
 	EXPECT_NO_THROW(Framerate("data/vfr/in/v1_start_equals_end.txt"));
 	EXPECT_NO_THROW(Framerate("data/vfr/in/v1_whitespace.txt"));
@@ -49,9 +49,9 @@ TEST(lagi_vfr, constructors_bad_cfr) {
 
 TEST(lagi_vfr, constructors_bad_timecodes) {
 	EXPECT_THROW(Framerate(std::initializer_list<int>{}), InvalidFramerate);
-	EXPECT_THROW(Framerate({0}), InvalidFramerate);
-	EXPECT_THROW(Framerate({10, 0}), InvalidFramerate);
-	EXPECT_THROW(Framerate({0, 0}), InvalidFramerate);
+	EXPECT_THROW(Framerate(std::initializer_list<int>({0})), InvalidFramerate);
+	EXPECT_THROW(Framerate(std::initializer_list<int>({10, 0})), InvalidFramerate);
+	EXPECT_THROW(Framerate(std::initializer_list<int>({0, 0})), InvalidFramerate);
 }
 
 TEST(lagi_vfr, constructors_bad_v1) {
@@ -149,6 +149,12 @@ TEST(lagi_vfr, cfr_round_trip_exact) {
 	for (int i = -10; i < 11; i++) {
 		EXPECT_EQ(i, fps.FrameAtTime(fps.TimeAtFrame(i)));
 	}
+
+	ASSERT_NO_THROW(fps = Framerate(24000, 1001));
+	int frames[] = {-100, -10, -1, 0, 1, 10, 100, 6820};
+	for (int i : frames) {
+		EXPECT_EQ(i, fps.FrameAtTime(fps.TimeAtFrame(i)));
+	}
 }
 
 TEST(lagi_vfr, cfr_round_trip_start) {
@@ -157,12 +163,24 @@ TEST(lagi_vfr, cfr_round_trip_start) {
 	for (int i = -10; i < 11; i++) {
 		EXPECT_EQ(i, fps.FrameAtTime(fps.TimeAtFrame(i, START), START));
 	}
+
+	ASSERT_NO_THROW(fps = Framerate(24000, 1001));
+	int frames[] = {-100, -10, -1, 0, 1, 10, 100, 6820};
+	for (int i : frames) {
+		EXPECT_EQ(i, fps.FrameAtTime(fps.TimeAtFrame(i, START), START));
+	}
 }
 
 TEST(lagi_vfr, cfr_round_trip_end) {
 	Framerate fps;
 	ASSERT_NO_THROW(fps = Framerate(1.));
 	for (int i = -10; i < 11; i++) {
+		EXPECT_EQ(i, fps.FrameAtTime(fps.TimeAtFrame(i, END), END));
+	}
+
+	ASSERT_NO_THROW(fps = Framerate(24000, 1001));
+	int frames[] = {-100, -10, -1, 0, 1, 10, 100, 6820};
+	for (int i : frames) {
 		EXPECT_EQ(i, fps.FrameAtTime(fps.TimeAtFrame(i, END), END));
 	}
 }
@@ -227,7 +245,7 @@ TEST(lagi_vfr, vfr_time_at_frame_end) {
 
 TEST(lagi_vfr, vfr_time_at_frame_outside_range) {
 	Framerate fps;
-	ASSERT_NO_THROW(fps = Framerate({ 0, 100, 200 }));
+	ASSERT_NO_THROW(fps = Framerate(std::initializer_list<int>({ 0, 100, 200 })));
 	EXPECT_GT(0, fps.TimeAtFrame(-1));
 	EXPECT_EQ(0, fps.TimeAtFrame(0));
 	EXPECT_EQ(100, fps.TimeAtFrame(1));
@@ -316,7 +334,7 @@ TEST(lagi_vfr, validate_save) {
 
 TEST(lagi_vfr, save_vfr_nolen) {
 	Framerate fps;
-	ASSERT_NO_THROW(fps = Framerate({ 0, 100, 200 }));
+	ASSERT_NO_THROW(fps = Framerate(std::initializer_list<int>({ 0, 100, 200 })));
 	ASSERT_NO_THROW(fps.Save("data/vfr/out/v2_nolen.txt"));
 
 	EXPECT_TRUE(validate_save("data/vfr/in/v2_nolen.txt", "data/vfr/out/v2_nolen.txt"));
@@ -324,7 +342,7 @@ TEST(lagi_vfr, save_vfr_nolen) {
 
 TEST(lagi_vfr, save_vfr_len) {
 	Framerate fps;
-	ASSERT_NO_THROW(fps = Framerate({ 0, 100, 200 }));
+	ASSERT_NO_THROW(fps = Framerate(std::initializer_list<int>({ 0, 100, 200 })));
 	ASSERT_NO_THROW(fps.Save("data/vfr/out/v2_len_3_10.txt", 10));
 
 	EXPECT_TRUE(validate_save("data/vfr/in/v2_len_3_10.txt", "data/vfr/out/v2_len_3_10.txt", 3));
@@ -374,24 +392,6 @@ TEST(lagi_vfr, load_v1_save_v2_ovr) {
 	ASSERT_NO_THROW(fps = Framerate("data/vfr/in/v1_assume_30_with_override.txt"));
 	ASSERT_NO_THROW(fps.Save("data/vfr/out/v2_100_frames_30_with_override.txt", 100));
 	EXPECT_TRUE(validate_save("data/vfr/in/v2_100_frames_30_with_override.txt", "data/vfr/out/v2_100_frames_30_with_override.txt"));
-}
-
-TEST(lagi_vfr, nonzero_start_time) {
-	Framerate fps;
-
-	ASSERT_NO_THROW(fps = Framerate({ 10, 20, 30, 40, 50 }));
-	EXPECT_EQ(0, fps.TimeAtFrame(0, EXACT));
-	EXPECT_EQ(10, fps.TimeAtFrame(1, EXACT));
-	EXPECT_EQ(20, fps.TimeAtFrame(2, EXACT));
-	EXPECT_EQ(30, fps.TimeAtFrame(3, EXACT));
-	EXPECT_EQ(40, fps.TimeAtFrame(4, EXACT));
-
-	ASSERT_NO_THROW(fps = Framerate({ -10, 20, 30, 40, 50 }));
-	EXPECT_EQ(0, fps.TimeAtFrame(0, EXACT));
-	EXPECT_EQ(30, fps.TimeAtFrame(1, EXACT));
-	EXPECT_EQ(40, fps.TimeAtFrame(2, EXACT));
-	EXPECT_EQ(50, fps.TimeAtFrame(3, EXACT));
-	EXPECT_EQ(60, fps.TimeAtFrame(4, EXACT));
 }
 
 TEST(lagi_vfr, rational_timebase) {

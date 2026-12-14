@@ -36,10 +36,11 @@
 #include <libaegisub/audio/provider.h>
 
 #include "ffmpegsource_common.h"
+#include "compat.h"
 #include "options.h"
 
+#include <libaegisub/background_runner.h>
 #include <libaegisub/fs.h>
-#include <libaegisub/make_unique.h>
 
 #include <map>
 
@@ -97,14 +98,18 @@ void FFmpegSourceAudioProvider::LoadAudio(agi::fs::path const& filename) {
 	int TrackNumber = -1;
 	if (TrackList.size() > 1) {
 		auto Selection = AskForTrackSelection(TrackList, FFMS_TYPE_AUDIO);
-		if (Selection == TrackSelection::None)
+		if (Selection == TrackSelection::None) {
+			FFMS_CancelIndexing(Indexer);
 			throw agi::UserCancelException("audio loading canceled by user");
+		}
 		TrackNumber = static_cast<int>(Selection);
 	}
 	else if (TrackList.size() == 1)
 		TrackNumber = TrackList.begin()->first;
-	else
+	else {
+		FFMS_CancelIndexing(Indexer);
 		throw agi::AudioDataNotFound("no audio tracks found");
+	}
 
 	// generate a name for the cache file
 	agi::fs::path CacheName = GetCacheFilename(filename);
@@ -126,10 +131,8 @@ void FFmpegSourceAudioProvider::LoadAudio(agi::fs::path const& filename) {
 
 	// reindex if the error handling mode has changed
 	FFMS_IndexErrorHandling ErrorHandling = GetErrorHandlingMode();
-#if FFMS_VERSION >= ((2 << 24) | (17 << 16) | (2 << 8) | 0)
 	if (Index && FFMS_GetErrorHandling(Index) != ErrorHandling)
 		Index = nullptr;
-#endif
 
 	// moment of truth
 	if (!Index) {
@@ -144,7 +147,13 @@ void FFmpegSourceAudioProvider::LoadAudio(agi::fs::path const& filename) {
 	// update access time of index file so it won't get cleaned away
 	agi::fs::Touch(CacheName);
 
-	AudioSource = FFMS_CreateAudioSource(filename.string().c_str(), TrackNumber, Index, FFMS_DELAY_FIRST_VIDEO_TRACK, &ErrInfo);
+	// 将音频源创建放到后台线程，避免主线程阻塞导致界面假死
+	br->Run([&](agi::ProgressSink *ps) {
+		ps->SetTitle(from_wx(_("Loading")));
+		ps->SetMessage(from_wx(_("Opening audio source")));
+		ps->SetIndeterminate();
+		AudioSource = FFMS_CreateAudioSource(filename.string().c_str(), TrackNumber, Index, FFMS_DELAY_FIRST_VIDEO_TRACK, &ErrInfo);
+	});
 	if (!AudioSource)
 		throw agi::AudioProviderError(std::string("Failed to open audio track: ") + ErrInfo.Buffer);
 
@@ -167,27 +176,28 @@ void FFmpegSourceAudioProvider::LoadAudio(agi::fs::path const& filename) {
 			throw agi::AudioProviderError("unknown or unsupported sample format");
 	}
 
-#if FFMS_VERSION >= ((2 << 24) | (17 << 16) | (4 << 8) | 0)
-	if (channels > 1 || bytes_per_sample != 2) {
-		std::unique_ptr<FFMS_ResampleOptions, decltype(&FFMS_DestroyResampleOptions)>
-			opt(FFMS_CreateResampleOptions(AudioSource), FFMS_DestroyResampleOptions);
-		opt->ChannelLayout = FFMS_CH_FRONT_CENTER;
-		opt->SampleFormat = FFMS_FMT_S16;
+	if (OPT_GET("Provider/Audio/FFmpegSource/Downmix")->GetBool()) {
+		if (channels > 2 || bytes_per_sample != 2 || float_samples) {
+			std::unique_ptr<FFMS_ResampleOptions, decltype(&FFMS_DestroyResampleOptions)>
+				opt(FFMS_CreateResampleOptions(AudioSource), FFMS_DestroyResampleOptions);
+			if (channels > 2)
+				opt->ChannelLayout = FFMS_CH_FRONT_LEFT | FFMS_CH_FRONT_RIGHT;
+			opt->SampleFormat = FFMS_FMT_S16;
 
-		// Might fail if FFMS2 wasn't built with libavresample
-		if (!FFMS_SetOutputFormatA(AudioSource, opt.get(), nullptr)) {
-			channels = 1;
-			bytes_per_sample = 2;
-			float_samples = false;
+			// Might fail if FFMS2 wasn't built with libavresample
+			if (!FFMS_SetOutputFormatA(AudioSource, opt.get(), nullptr)) {
+				channels = channels > 2 ? 2 : channels;
+				bytes_per_sample = 2;
+				float_samples = false;
+			}
 		}
 	}
-#endif
 }
 
 }
 
 std::unique_ptr<agi::AudioProvider> CreateFFmpegSourceAudioProvider(agi::fs::path const& file, agi::BackgroundRunner *br) {
-	return agi::make_unique<FFmpegSourceAudioProvider>(file, br);
+	return std::make_unique<FFmpegSourceAudioProvider>(file, br);
 }
 
 #endif /* WITH_FFMS2 */

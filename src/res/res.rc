@@ -20,25 +20,13 @@ wxicon ICON "../bitmaps/windows/icon.ico"
 eyedropper_cursor CURSOR "../bitmaps/windows/eyedropper.cur"
 
 // We supply the manifest ourselves
-#define wxUSE_NO_MANIFEST 1
+#define wxUSE_NO_MANIFEST         0
+#define wxUSE_DPI_AWARE_MANIFEST  2
+//#define wxUSE_NO_MANIFEST         1
 #include "wx/msw/wx.rc"
 
-#include "../../build/git_version.h"
+#include "git_version.h"
 #include <Winver.h>
-
-#ifdef _DEBUG
-    #ifdef _WIN64
-        #define AGI_RC_FILENAME "aegisub64d"
-    #else
-        #define AGI_RC_FILENAME "aegisub32d"
-    #endif
-#else
-    #ifdef _WIN64
-        #define AGI_RC_FILENAME "aegisub64"
-    #else
-        #define AGI_RC_FILENAME "aegisub32"
-    #endif
-#endif
 
 #ifdef _DEBUG
     #define AGI_RC_FLAG_DEBUG VS_FF_DEBUG
@@ -53,8 +41,13 @@ eyedropper_cursor CURSOR "../bitmaps/windows/eyedropper.cur"
 #endif
 
 VS_VERSION_INFO VERSIONINFO
+#ifdef TAGGED_RELEASE
 FILEVERSION    	RESOURCE_BASE_VERSION, BUILD_GIT_VERSION_NUMBER
 PRODUCTVERSION 	RESOURCE_BASE_VERSION, 0
+#else
+FILEVERSION    	BUILD_GIT_VERSION_NUMBER, BUILD_GIT_VERSION_NUMBER
+PRODUCTVERSION 	BUILD_GIT_VERSION_NUMBER, 0
+#endif
 FILEFLAGSMASK  	VS_FFI_FILEFLAGSMASK
 FILEFLAGS      	(AGI_RC_FLAG_DEBUG|AGI_RC_FLAG_PRERELEASE)
 FILEOS         	VOS__WINDOWS32
@@ -68,9 +61,9 @@ BEGIN
             VALUE "CompanyName",      "Aegisub"
             VALUE "FileDescription",  "Aegisub subtitle editor"
             VALUE "FileVersion",      BUILD_GIT_VERSION_STRING
-            VALUE "InternalName",     AGI_RC_FILENAME
-            VALUE "OriginalFilename", AGI_RC_FILENAME ".exe"
-            VALUE "ProductName",      "Aegisub"
+            VALUE "InternalName",     "Aegisub"
+            VALUE "OriginalFilename", "Aegisub.exe"
+            VALUE "ProductName",      "Aegisub sgnB"
             VALUE "ProductVersion",   BUILD_GIT_VERSION_STRING
         END
     END

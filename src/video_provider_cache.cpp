@@ -19,7 +19,6 @@
 #include "options.h"
 #include "video_frame.h"
 
-#include <libaegisub/make_unique.h>
 
 #include <list>
 
@@ -72,6 +71,12 @@ public:
 	std::string GetRealColorSpace() const override { return master->GetRealColorSpace(); }
 	bool ShouldSetVideoProperties() const override { return master->ShouldSetVideoProperties(); }
 	bool HasAudio() const override                 { return master->HasAudio(); }
+	HDRType GetHDRType() const override            { return master->GetHDRType(); }
+	int GetDVProfile() const override              { return master->GetDVProfile(); }
+	int GetPaddingTop() const override             { return master->GetPaddingTop(); }
+	int GetPaddingBottom() const override          { return master->GetPaddingBottom(); }
+	bool IsHWDecoding() const override             { return master->IsHWDecoding(); }
+	HWDecodeState GetHWDecodeState() const override { return master->GetHWDecodeState(); }
 };
 
 void VideoProviderCache::GetFrame(int n, VideoFrame &out) {
@@ -100,5 +105,5 @@ void VideoProviderCache::GetFrame(int n, VideoFrame &out) {
 }
 
 std::unique_ptr<VideoProvider> CreateCacheVideoProvider(std::unique_ptr<VideoProvider> parent) {
-	return agi::make_unique<VideoProviderCache>(std::move(parent));
+	return std::make_unique<VideoProviderCache>(std::move(parent));
 }

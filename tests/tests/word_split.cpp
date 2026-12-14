@@ -75,7 +75,7 @@ TEST(lagi_word_split, two_words_newline) {
 }
 
 TEST(lagi_word_split, two_words_unicode) {
-	std::string text = u8"abc\u300adef";
+	std::string text = "abc\u300adef";
 	std::vector<DialogueToken> tokens = {{dt::TEXT, 9}};
 
 	SplitWords(text, tokens);
@@ -108,12 +108,12 @@ TEST(lagi_word_split, drawing) {
 
 	SplitWords(text, tokens);
 
-	ASSERT_EQ(15u, tokens.size());
+	ASSERT_EQ(17u, tokens.size());
 	EXPECT_EQ(dt::WORD, tokens[0].type);
 	EXPECT_EQ(dt::WORD, tokens[2].type);
-	EXPECT_EQ(dt::WORD, tokens[14].type);
+	EXPECT_EQ(dt::WORD, tokens[16].type);
 
-	EXPECT_EQ(dt::DRAWING, tokens[8].type);
+	EXPECT_EQ(dt::DRAWING_CMD, tokens[8].type);
 }
 
 TEST(lagi_word_split, unclosed_ovr) {

@@ -33,6 +33,7 @@
 #include "ass_file.h"
 #include "audio_controller.h"
 #include "compat.h"
+#include "format.h"
 #include "include/aegisub/context.h"
 #include "options.h"
 #include "project.h"
@@ -40,8 +41,11 @@
 #include "time_range.h"
 #include "async_video_provider.h"
 #include "utils.h"
+#include "video_frame.h"
 
 #include <libaegisub/ass/time.h>
+
+#include <algorithm>
 
 #include <wx/log.h>
 
@@ -62,6 +66,7 @@ VideoController::VideoController(agi::Context *c)
 void VideoController::OnNewVideoProvider(AsyncVideoProvider *new_provider) {
 	Stop();
 	provider = new_provider;
+	frame_requested_once = false;
 	color_matrix = provider ? provider->GetColorSpace() : "";
 }
 
@@ -79,11 +84,11 @@ void VideoController::OnSubtitlesCommit(int type, const AssDialogue *changed) {
 	if (!changed)
 		provider->LoadSubtitles(context->ass.get());
 	else
-		provider->UpdateSubtitles(context->ass.get(), changed);
+		provider->UpdateSubtitles(changed);
 }
 
 void VideoController::OnActiveLineChanged(AssDialogue *line) {
-	if (line && provider && OPT_GET("Video/Subtitle Sync")->GetBool()) {
+	if (line && provider && !suppress_line_sync_ && OPT_GET("Video/Subtitle Sync")->GetBool()) {
 		Stop();
 		JumpToTime(line->Start);
 	}
@@ -98,10 +103,18 @@ void VideoController::JumpToFrame(int n) {
 	if (!provider) return;
 
 	bool was_playing = IsPlaying();
+	int target = std::clamp(n, 0, provider->GetFrameCount() - 1);
+
+	// 非播放状态下跳转到相同帧号时直接返回，避免无意义的帧请求
+	// 首次请求必须放行（frame_requested_once 为 false 时跳过检查）
+	if (!was_playing && frame_requested_once && target == frame_n)
+		return;
+
 	if (was_playing)
 		Stop();
 
-	frame_n = mid(0, n, provider->GetFrameCount() - 1);
+	frame_n = target;
+	frame_requested_once = true;
 	RequestFrame();
 	Seek(frame_n);
 
@@ -114,7 +127,7 @@ void VideoController::JumpToTime(int ms, agi::vfr::Time end) {
 }
 
 void VideoController::NextFrame() {
-	if (!provider || IsPlaying() || frame_n == provider->GetFrameCount())
+	if (!provider || IsPlaying() || frame_n >= provider->GetFrameCount() - 1)
 		return;
 
 	JumpToFrame(frame_n + 1);
@@ -200,14 +213,14 @@ double VideoController::GetARFromType(AspectRatio type) const {
 
 void VideoController::SetAspectRatio(double value) {
 	ar_type = AspectRatio::Custom;
-	ar_value = mid(.5, value, 5.);
+	ar_value = std::clamp(value, .5, 5.);
 	context->ass->Properties.ar_mode = (int)ar_type;
 	context->ass->Properties.ar_value = ar_value;
 	ARChange(ar_type, ar_value);
 }
 
 void VideoController::SetAspectRatio(AspectRatio type) {
-	ar_value = mid(.5, GetARFromType(type), 5.);
+	ar_value = std::clamp(GetARFromType(type), .5, 5.);
 	ar_type = type;
 	context->ass->Properties.ar_mode = (int)ar_type;
 	context->ass->Properties.ar_value = ar_value;
@@ -222,15 +235,23 @@ int VideoController::FrameAtTime(int time, agi::vfr::Time type) const {
 	return context->project->Timecodes().FrameAtTime(time, type);
 }
 
+std::shared_ptr<VideoFrame> VideoController::GetFrame(int frame, bool raw) const {
+	double timestamp = TimeAtFrame(frame, agi::vfr::EXACT);
+	return provider->GetFrame(frame, timestamp, raw);
+}
+
 void VideoController::OnVideoError(VideoProviderErrorEvent const& err) {
+	if (!provider || (err.provider_id && err.provider_id != provider->GetProviderId()))
+		return;
 	wxLogError(
-		"Failed seeking video. The video file may be corrupt or incomplete.\n"
-		"Error message reported: %s",
-		to_wx(err.GetMessage()));
+		fmt_tl("Failed seeking video. The video file may be corrupt or incomplete.\nError message reported: %s",
+		err.GetMessage()));
 }
 
 void VideoController::OnSubtitlesError(SubtitlesProviderErrorEvent const& err) {
+	if (!provider || (err.provider_id && err.provider_id != provider->GetProviderId()))
+		return;
 	wxLogError(
-		"Failed rendering subtitles. Error message reported: %s",
-		to_wx(err.GetMessage()));
+		fmt_tl("Failed rendering subtitles.\nError message reported: %s",
+		err.GetMessage()));
 }

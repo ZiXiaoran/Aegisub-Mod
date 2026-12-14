@@ -46,11 +46,11 @@
 
 #include <libaegisub/ass/time.h>
 #include <libaegisub/audio/provider.h>
-#include <libaegisub/make_unique.h>
 
 #include <algorithm>
 
 #include <wx/dcbuffer.h>
+#include <wx/dcgraph.h>
 #include <wx/mousestate.h>
 
 /// @class AudioDisplayInteractionObject
@@ -128,6 +128,8 @@ public:
 	/// Get the current Selection colour
 	wxColour Selection() const { return focused ? sel_focused_colour : sel_colour; }
 };
+
+}
 
 class AudioDisplayScrollbar final : public AudioDisplayInteractionObject {
 	static const int height = 15;
@@ -478,6 +480,8 @@ public:
 	}
 };
 
+namespace {
+
 class AudioStyleRangeMerger final : public AudioRenderingStyleRanges {
 	typedef std::map<int, AudioRenderingStyle> style_map;
 public:
@@ -573,10 +577,10 @@ AudioDisplay::AudioDisplay(wxWindow *parent, AudioController *controller, agi::C
 : wxWindow(parent, -1, wxDefaultPosition, wxDefaultSize, wxWANTS_CHARS|wxBORDER_SIMPLE)
 , audio_open_connection(context->project->AddAudioProviderListener(&AudioDisplay::OnAudioOpen, this))
 , context(context)
-, audio_renderer(agi::make_unique<AudioRenderer>())
+, audio_renderer(std::make_unique<AudioRenderer>())
 , controller(controller)
-, scrollbar(agi::make_unique<AudioDisplayScrollbar>(this))
-, timeline(agi::make_unique<AudioDisplayTimeline>(this))
+, scrollbar(std::make_unique<AudioDisplayScrollbar>(this))
+, timeline(std::make_unique<AudioDisplayTimeline>(this))
 , style_ranges({{0, 0}})
 {
 	audio_renderer->SetAmplitudeScale(scale_amplitude);
@@ -603,10 +607,12 @@ AudioDisplay::AudioDisplay(wxWindow *parent, AudioController *controller, agi::C
 	Bind(wxEVT_KEY_DOWN, &AudioDisplay::OnKeyDown, this);
 	scroll_timer.Bind(wxEVT_TIMER, &AudioDisplay::OnScrollTimer, this);
 	load_timer.Bind(wxEVT_TIMER, &AudioDisplay::OnLoadTimer, this);
+	ime_blocker_.EnsureDisabled(this);
 }
 
 AudioDisplay::~AudioDisplay()
 {
+	ime_blocker_.Restore();
 }
 
 void AudioDisplay::ScrollBy(int pixel_amount)
@@ -627,6 +633,14 @@ void AudioDisplay::ScrollPixelToLeft(int pixel_position)
 	scrollbar->SetPosition(scroll_left);
 	timeline->SetPosition(scroll_left);
 	Refresh();
+}
+
+void AudioDisplay::ScrollTimeToCenter(int time)
+{
+	const int client_width = GetClientRect().GetWidth();
+	const int pixel_position = AbsoluteXFromTime(time);
+
+	ScrollPixelToLeft(pixel_position - client_width / 2);
 }
 
 void AudioDisplay::ScrollTimeRangeInView(const TimeRange &range)
@@ -670,8 +684,7 @@ void AudioDisplay::ScrollTimeRangeInView(const TimeRange &range)
 	}
 }
 
-void AudioDisplay::SetZoomLevel(int new_zoom_level)
-{
+void AudioDisplay::SetZoomLevel(int new_zoom_level) {
 	zoom_level = new_zoom_level;
 
 	const int factor = GetZoomLevelFactor(zoom_level);
@@ -679,6 +692,35 @@ void AudioDisplay::SetZoomLevel(int new_zoom_level)
 	const double base_ms_per_pixel = 1000.0 / base_pixels_per_second;
 	const double new_ms_per_pixel = 100.0 * base_ms_per_pixel / factor;
 
+	ApplyMsPerPixel(new_ms_per_pixel);
+}
+
+void AudioDisplay::SetZoomOutFraction(double fraction) {
+	fraction = std::clamp(fraction, 0.0, 1.0);
+
+	// Level 0 shows 100 * (1000/50) / 100 = 20 ms per pixel.
+	const double default_ms_per_pixel = 20.0;
+
+	const int client_w = std::max(1, GetClientSize().GetWidth());
+	const int duration = GetDuration();
+	double cap_ms_per_pixel = default_ms_per_pixel;
+	if (duration > 0)
+		cap_ms_per_pixel = double(duration) * 0.5 / client_w;
+
+	// On very short clips 50% can already be narrower than the default view, so never go
+	// below it - otherwise "zoom out" would actually zoom in.
+	cap_ms_per_pixel = std::max(cap_ms_per_pixel, default_ms_per_pixel);
+
+	// Exponential interpolation: every slider position is a distinct value, so the bottom
+	// of the slider is exactly the capped range and there is no stepped jump.
+	const double ms_per_pixel_new =
+		default_ms_per_pixel * pow(cap_ms_per_pixel / default_ms_per_pixel, fraction);
+
+	ApplyMsPerPixel(ms_per_pixel_new);
+}
+
+void AudioDisplay::ApplyMsPerPixel(double new_ms_per_pixel)
+{
 	if (ms_per_pixel == new_ms_per_pixel) return;
 
 	int client_width = GetClientSize().GetWidth();
@@ -706,6 +748,7 @@ wxString AudioDisplay::GetZoomLevelDescription(int level) const
 
 	return fmt_tl("%d%%, %d pixel/second", factor, second_pixels);
 }
+
 
 int AudioDisplay::GetZoomLevelFactor(int level)
 {
@@ -743,14 +786,14 @@ void AudioDisplay::ReloadRenderingSettings()
 	if (OPT_GET("Audio/Spectrum")->GetBool())
 	{
 		colour_scheme_name = OPT_GET("Colour/Audio Display/Spectrum")->GetString();
-		auto audio_spectrum_renderer = agi::make_unique<AudioSpectrumRenderer>(colour_scheme_name);
+		auto audio_spectrum_renderer = std::make_unique<AudioSpectrumRenderer>(colour_scheme_name);
 
 		int64_t spectrum_quality = OPT_GET("Audio/Renderer/Spectrum/Quality")->GetInt();
 #ifdef WITH_FFTW3
 		// FFTW is so fast we can afford to upgrade quality by two levels
 		spectrum_quality += 2;
 #endif
-		spectrum_quality = mid<int64_t>(0, spectrum_quality, 5);
+		spectrum_quality = std::clamp<int64_t>(spectrum_quality, 0, 5);
 
 		// Quality indexes:        0  1  2  3   4   5
 		int spectrum_width[]    = {8, 9, 9, 9, 10, 11};
@@ -760,12 +803,21 @@ void AudioDisplay::ReloadRenderingSettings()
 			spectrum_width[spectrum_quality],
 			spectrum_distance[spectrum_quality]);
 
+		// Frequency curve
+		int64_t spectrum_freq_curve = OPT_GET("Audio/Renderer/Spectrum/FreqCurve")->GetInt();
+		spectrum_freq_curve = std::clamp<int64_t>(spectrum_freq_curve, 0, 4);
+		const float spectrum_fref_pos [] = { 0.001f, 0.125f, 0.333f, 0.425f, 0.999f };
+
+		audio_spectrum_renderer->set_reference_frequency_position (
+			spectrum_fref_pos [spectrum_freq_curve]
+		);
+
 		audio_renderer_provider = std::move(audio_spectrum_renderer);
 	}
 	else
 	{
 		colour_scheme_name = OPT_GET("Colour/Audio Display/Waveform")->GetString();
-		audio_renderer_provider = agi::make_unique<AudioWaveformRenderer>(colour_scheme_name);
+		audio_renderer_provider = std::make_unique<AudioWaveformRenderer>(colour_scheme_name);
 	}
 
 	audio_renderer->SetRenderer(audio_renderer_provider.get());
@@ -828,12 +880,13 @@ void AudioDisplay::OnPaint(wxPaintEvent&)
 
 		if (audio_bounds.Intersects(updrect))
 		{
+			wxGCDC gcdc(dc);	// 标记可能使用 alpha 通道，需要 GCDC（上游 d9cfd9e02）
 			TimeRange updtime(
 				std::max(0, TimeFromRelativeX(updrect.x - foot_size)),
 				std::max(0, TimeFromRelativeX(updrect.x + updrect.width + foot_size)));
 
 			PaintAudio(dc, updtime, updrect);
-			PaintMarkers(dc, updtime);
+			PaintMarkers(gcdc, updtime);
 			PaintLabels(dc, updtime);
 		}
 	}
@@ -878,8 +931,17 @@ void AudioDisplay::PaintMarkers(wxDC &dc, TimeRange updtime)
 	{
 		int marker_x = RelativeXFromTime(marker->GetPosition());
 
-		dc.SetPen(marker->GetStyle());
-		dc.DrawLine(marker_x, audio_top, marker_x, audio_top+audio_height);
+		if (marker->GetWidth() == 0) {
+			dc.SetPen(marker->GetStyle());
+			dc.DrawLine(marker_x, audio_top, marker_x, audio_top+audio_height);
+		} else {
+			int w = RelativeXFromTime(marker->GetPosition() + marker->GetWidth() - 1) - marker_x + 1;
+
+			dc.SetBrush(wxBrush(marker->GetStyle().GetColour()));
+			dc.SetPen(*wxTRANSPARENT_PEN);
+
+			dc.DrawRectangle(marker_x, audio_top, w, audio_height);
+		}
 
 		if (marker->GetFeet() == AudioMarker::Feet_None) continue;
 
@@ -949,7 +1011,7 @@ void AudioDisplay::PaintTrackCursor(wxDC &dc) {
 
 	wxSize label_size(dc.GetTextExtent(track_cursor_label));
 	wxPoint label_pos(track_cursor_pos - scroll_left - label_size.x/2, audio_top + 2);
-	label_pos.x = mid(2, label_pos.x, GetClientSize().GetWidth() - label_size.x - 2);
+	label_pos.x = std::clamp(label_pos.x, 2, GetClientSize().GetWidth() - label_size.x - 2);
 
 	int old_bg_mode = dc.GetBackgroundMode();
 	dc.SetBackgroundMode(wxTRANSPARENT);
@@ -1106,7 +1168,7 @@ void AudioDisplay::OnMouseEvent(wxMouseEvent& event)
 		if (markers.size())
 		{
 			RemoveTrackCursor();
-			audio_marker = agi::make_unique<AudioMarkerInteractionObject>(markers, timing, this, (wxMouseButton)event.GetButton());
+			audio_marker = std::make_unique<AudioMarkerInteractionObject>(markers, timing, this, (wxMouseButton)event.GetButton());
 			SetDraggedObject(audio_marker.get());
 			return;
 		}
@@ -1160,6 +1222,7 @@ bool AudioDisplay::ForwardMouseEvent(wxMouseEvent &event) {
 
 void AudioDisplay::OnKeyDown(wxKeyEvent& event)
 {
+	ime_blocker_.EnsureDisabled(this);
 	hotkey::check("Audio", context, event);
 }
 
@@ -1189,6 +1252,7 @@ void AudioDisplay::OnSize(wxSizeEvent &)
 
 void AudioDisplay::OnFocus(wxFocusEvent &)
 {
+	ime_blocker_.EnsureDisabled(this);
 	// The scrollbar indicates focus so repaint that
 	RefreshRect(scrollbar->GetBounds(), false);
 }
@@ -1229,6 +1293,13 @@ void AudioDisplay::OnAudioOpen(agi::AudioProvider *provider)
 				OPT_SUB("Colour/Audio Display/Spectrum", &AudioDisplay::ReloadRenderingSettings, this),
 				OPT_SUB("Colour/Audio Display/Waveform", &AudioDisplay::ReloadRenderingSettings, this),
 				OPT_SUB("Audio/Renderer/Spectrum/Quality", &AudioDisplay::ReloadRenderingSettings, this),
+				OPT_SUB("Audio/Renderer/Spectrum/FreqCurve", &AudioDisplay::ReloadRenderingSettings, this),
+				/**
+				 * @brief 当“自动卷动音频显示至所选行”选项被切换时，触发与选区变更相同的处理
+				 *
+				 * 这样在通过偏好对话或其他路径修改该选项时也能立即生效。
+				 */
+				OPT_SUB("Audio/Auto/Scroll", &AudioDisplay::OnSelectionChanged, this),
 			});
 			OnTimingController();
 		}
@@ -1248,12 +1319,13 @@ void AudioDisplay::OnAudioOpen(agi::AudioProvider *provider)
 
 void AudioDisplay::OnTimingController()
 {
+	timing_connections.clear();
 	AudioTimingController *timing_controller = controller->GetTimingController();
 	if (timing_controller)
 	{
-		timing_controller->AddMarkerMovedListener(&AudioDisplay::OnMarkerMoved, this);
-		timing_controller->AddUpdatedPrimaryRangeListener(&AudioDisplay::OnSelectionChanged, this);
-		timing_controller->AddUpdatedStyleRangesListener(&AudioDisplay::OnStyleRangesChanged, this);
+		timing_connections.push_back(timing_controller->AddMarkerMovedListener(&AudioDisplay::OnMarkerMoved, this));
+		timing_connections.push_back(timing_controller->AddUpdatedPrimaryRangeListener(&AudioDisplay::OnSelectionChanged, this));
+		timing_connections.push_back(timing_controller->AddUpdatedStyleRangesListener(&AudioDisplay::OnStyleRangesChanged, this));
 
 		OnStyleRangesChanged();
 		OnMarkerMoved();
@@ -1309,7 +1381,7 @@ void AudioDisplay::OnSelectionChanged()
 	RefreshRect(scrollbar->GetBounds(), false);
 }
 
-void AudioDisplay::OnScrollTimer(wxTimerEvent &event)
+void AudioDisplay::OnScrollTimer(wxTimerEvent &)
 {
 	if (!audio_marker) return;
 

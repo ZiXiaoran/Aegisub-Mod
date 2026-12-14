@@ -29,9 +29,13 @@
 
 #include <libaegisub/signal.h>
 
+#include "utils.h"
+
 #include <memory>
 #include <string>
 #include <vector>
+#include <wx/brush.h>
+#include <wx/scrolbar.h>
 #include <wx/window.h>
 
 namespace agi {
@@ -46,6 +50,7 @@ class BaseGrid final : public wxWindow {
 	std::vector<agi::signal::Connection> connections;
 	int lineHeight = 1;     ///< Height of a line in pixels in the current font
 	bool holding = false;   ///< Is a drag selection in process?
+	int scrollWheelProgress  = 0;	///< How close we are to reaching a full mouse wheel step
 	wxFont font;            ///< Current grid font
 	wxScrollBar *scrollBar; ///< The grid's scrollbar
 	bool byFrame = false;   ///< Should times be displayed as frame numbers
@@ -60,6 +65,8 @@ class BaseGrid final : public wxWindow {
 	int active_row = -1;
 
 	std::unique_ptr<WidthHelper> width_helper;
+
+	wxBitmap paint_buffer_;  ///< 持久化绘图缓冲区，避免每次 OnPaint 重新分配
 
 	/// Rows which are visible on the current video frame
 	std::vector<int> visible_rows;
@@ -80,18 +87,28 @@ class BaseGrid final : public wxWindow {
 		wxBrush Visible;
 		wxBrush SelectedComment;
 		wxBrush LeftCol;
+		wxBrush FoldOpen;
+		wxBrush FoldClosed;
 	} row_colors;
 
 	std::vector<AssDialogue*> index_line_map;  ///< Row number -> dialogue line
+	std::vector<AssDialogue*> vis_index_line_map;  ///< Visible Row number -> dialogue line
 
 	/// Connection for video seek event. Stored explicitly so that it can be
 	/// blocked if the relevant option is disabled
 	agi::signal::Connection seek_listener;
 
+	/// Connection for video seek follow event, not blocked by the highlight option
+	agi::signal::Connection seek_follow_listener;
+
 	/// Cached grid body context menu
 	std::unique_ptr<wxMenu> context_menu;
 
+	WindowImeBlocker ime_blocker_;
+
+	void OnDPIChanged(wxDPIChangedEvent &e);
 	void OnContextMenu(wxContextMenuEvent &evt);
+	void OnFocus(wxFocusEvent &event);
 	void OnHighlightVisibleChange(agi::OptionValue const& opt);
 	void OnKeyDown(wxKeyEvent &event);
 	void OnCharHook(wxKeyEvent &event);
@@ -103,6 +120,11 @@ class BaseGrid final : public wxWindow {
 	void OnSubtitlesCommit(int type);
 	void OnActiveLineChanged(AssDialogue *);
 	void OnSeek();
+	void OnSeekFollow();
+
+	/// \brief 刷新指定数据行对应的可见区域
+	/// \param data_row 数据行索引（index_line_map中的索引）
+	void RefreshVisRow(int data_row);
 
 	void AdjustScrollbar();
 	void SetColumnWidths();
@@ -115,12 +137,21 @@ class BaseGrid final : public wxWindow {
 	void SelectRow(int row, bool addToSelected = false, bool select=true);
 
 	int GetRows() const { return index_line_map.size(); }
+	int GetVisRows() const { return vis_index_line_map.size(); }
 	void MakeRowVisible(int row);
+	void MakeVisRowVisible(int row);
 
 	/// @brief Get dialogue by index
 	/// @param n Index to look up
 	/// @return Subtitle dialogue line for index, or 0 if invalid index
 	AssDialogue *GetDialogue(int n) const;
+
+	/// @brief Get visible dialogue by the displayed row's index
+	/// @param n Displayed ndex to look up
+	/// @return Visible ubtitle dialogue line for index, or 0 if invalid index
+	AssDialogue *GetVisDialogue(int n) const;
+
+	int VisRowToRow(int n) const;
 
 public:
 	BaseGrid(wxWindow* parent, agi::Context *context);
@@ -128,6 +159,10 @@ public:
 
 	void SetByFrame(bool state);
 	void ScrollTo(int y);
+
+	/// @brief 将字幕网格定位到当前视频时间对应的字幕行
+	/// @details 依据选项 Video/Seek Follow Line 控制是否执行，用于视频定位后跟随字幕行
+	void FollowVideoLine();
 
 	DECLARE_EVENT_TABLE()
 };

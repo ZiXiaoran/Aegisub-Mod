@@ -42,6 +42,7 @@
         "subtitle/select/visible",
         "time/snap/scene",
         "time/frame/current",
+        "time/align",
         "",
         "tool/style/manager",
         "subtitle/properties",
@@ -49,8 +50,6 @@
         "tool/font_collector",
         "",
         "am/meta",
-        "",
-        "tool/assdraw",
         "",
         "time/shift",
         "tool/style/assistant",
@@ -67,13 +66,15 @@
         "video/play",
         "video/play/line",
         "video/stop",
-        "video/opt/autoscroll"
+        "video/opt/autoscroll",
+        "video/opt/seek_follow"
     ],
     "visual_tools" : [
         "video/tool/cross",
         "video/tool/drag",
         "video/tool/rotate/z",
         "video/tool/rotate/xy",
+        "video/tool/perspective",
         "video/tool/scale",
         "video/tool/clip",
         "video/tool/vector_clip",

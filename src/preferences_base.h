@@ -27,9 +27,24 @@ class wxSizer;
 class wxString;
 class wxTreebook;
 
+/// @brief 偏好设置页面分区，包含 sizer 和父控件
+/// @details wxWidgets 3.3 要求 wxStaticBoxSizer 内的控件使用静态框作为父控件
+struct PageSection {
+	wxFlexGridSizer *sizer;
+	wxWindow *box;
+};
+
+/// @brief OptionAdd 可选参数，按需指定（上游 1e09361fd）
+struct OptionAddArgs {
+	double min = 0;
+	double max = INT_MAX;
+	double inc = 1;
+	bool alpha = false;	///< 颜色选项是否支持 alpha 通道（上游 d9cfd9e02）
+};
+
 class OptionPage : public wxScrolled<wxPanel> {
 	template<class T>
-	void Add(wxSizer *sizer, wxString const& label, T *control);
+	void Add(PageSection section, wxString const& label, T *control);
 public:
 	enum Style {
 		PAGE_DEFAULT    =   0x00000000,
@@ -39,13 +54,14 @@ public:
 
 	wxSizer *sizer;
 	Preferences *parent;
-	wxFlexGridSizer *PageSizer(wxString name);
+	PageSection PageSizer(wxString name);
 
-	void CellSkip(wxFlexGridSizer *flex);
-	wxControl *OptionAdd(wxFlexGridSizer *flex, const wxString &name, const char *opt_name, double min=0, double max=INT_MAX, double inc=1);
-	void OptionChoice(wxFlexGridSizer *flex, const wxString &name, const wxArrayString &choices, const char *opt_name);
-	void OptionBrowse(wxFlexGridSizer *flex, const wxString &name, const char *opt_name, wxControl *enabler = nullptr, bool do_enable = false);
-	void OptionFont(wxSizer *sizer, std::string opt_prefix);
+	void CellSkip(PageSection section);
+	wxControl *OptionAdd(PageSection section, const wxString &name, const char *opt_name, OptionAddArgs kwargs = {});
+	wxTextCtrl *OptionAddMultiline(PageSection section, const char *opt_name);
+	void OptionChoice(PageSection section, const wxString &name, const wxArrayString &choices, const char *opt_name, bool translate = false);
+	void OptionBrowse(PageSection section, const wxString &name, const char *opt_name, wxControl *enabler = nullptr, bool do_enable = false);
+	void OptionFont(PageSection section, std::string opt_prefix);
 
 	/// Enable ctrl only when cbx is checked
 	void EnableIfChecked(wxControl *cbx, wxControl *ctrl);

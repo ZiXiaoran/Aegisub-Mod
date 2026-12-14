@@ -15,19 +15,14 @@
 #include <algorithm>
 #include <boost/range/irange.hpp>
 #include <string>
+#include <string_view>
 #include <vector>
 
 struct tm;
 
-namespace agi { namespace util {
-	/// Clamp `b` to the range [`a`,`c`]
-	template<typename T>
-	static inline T mid(T a, T b, T c) {
-		return std::max(a, std::min(b, c));
-	}
-
-	bool try_parse(std::string const& str, double *out);
-	bool try_parse(std::string const& str, int *out);
+namespace agi::util {
+	bool try_parse(std::string_view str, double *out);
+	bool try_parse(std::string_view str, int *out);
 
 	/// strftime, but on std::string rather than a fixed buffer
 	/// @param fmt strftime format string
@@ -44,6 +39,12 @@ namespace agi { namespace util {
 	/// of the match might be different from the size of `needle`, since it's
 	/// based on the unfolded length.
 	std::pair<size_t, size_t> ifind(std::string const& haystack, std::string const& needle);
+
+	/// 计算两个字符串的编辑距离（Levenshtein），用于模糊匹配
+	/// @param a 第一个字符串
+	/// @param b 第二个字符串
+	/// @return 把 a 变换成 b 所需的最小单字符编辑次数（插入/删除/替换）
+	size_t edit_distance(std::string_view a, std::string_view b);
 
 	class tagless_find_helper {
 		std::vector<std::pair<size_t, size_t>> blocks;
@@ -63,11 +64,6 @@ namespace agi { namespace util {
 	/// @param name New name for the thread
 	void SetThreadName(const char *name);
 
-	/// A thin wrapper around this_thread::sleep_for that uses std::thread on
-	/// Windows (to avoid having to compile boost.thread) and boost::thread
-	/// elsewhere (because libstcc++ 4.7 is missing it).
-	void sleep_for(int ms);
-
 	// boost.range doesn't have wrappers for the C++11 stuff
 	template<typename Range, typename Predicate>
 	bool any_of(Range&& r, Predicate&& p) {
@@ -75,9 +71,10 @@ namespace agi { namespace util {
 	}
 
 	std::string ErrorString(int error);
+	void InitLocale();
 
 	template<typename Integer>
 	auto range(Integer end) -> decltype(boost::irange<Integer>(0, end)) {
 		return boost::irange<Integer>(0, end);
 	}
-} } // namespace agi::util
+} // namespace agi::util

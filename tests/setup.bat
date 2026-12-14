@@ -1,24 +1,12 @@
 cd %1
 
-icacls data /grant:r %USERNAME%:F /T
-rd /s /q data
-mkdir data
+if not exist data mkdir data
+
+rem 清理data目录下除cube和md文档外的所有文件/子目录
+powershell -Command "Get-ChildItem -Path 'data\*' | Where-Object { $_.Name -ne 'cube' -and $_.Extension -ne '.md' } | Remove-Item -Recurse -Force"
 
 copy nul data\file
 mkdir data\dir
-
-copy nul data\file_access_denied
-icacls data\file_access_denied /deny %USERNAME%:F
-
-copy nul data\file_read_only
-icacls data\file_read_only /deny %USERNAME%:W
-
-
-mkdir data\dir_access_denied
-icacls data\dir_access_denied /deny %USERNAME%:F
-
-mkdir data\dir_read_only
-icacls data\dir_read_only /deny %USERNAME%:W
 
 echo {"Video" : ["Entry One", "Entry Two"]} > data/mru_ok.json
 

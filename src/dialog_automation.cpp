@@ -36,6 +36,7 @@
 #include "include/aegisub/context.h"
 #include "libresrc/libresrc.h"
 #include "options.h"
+#include "theme.h"
 
 #include <libaegisub/signal.h>
 
@@ -110,10 +111,10 @@ DialogAutomation::DialogAutomation(agi::Context *c)
 , global_manager(config::global_scripts)
 , global_scripts_changed(global_manager->AddScriptChangeListener(&DialogAutomation::RebuildList, this))
 {
-	SetIcon(GETICON(automation_toolbutton_16));
+	SetIcons(GETICONS(automation_toolbutton));
 
 	// create main controls
-	list = new wxListView(this, -1, wxDefaultPosition, wxSize(600, 175), wxLC_REPORT|wxLC_SINGLE_SEL);
+	list = new wxListView(this, -1, wxDefaultPosition, this->FromDIP(wxSize(600, 175)), wxLC_REPORT|wxLC_SINGLE_SEL);
 	wxButton *add_button = new wxButton(this, -1, _("&Add"));
 	remove_button = new wxButton(this, -1, _("&Remove"));
 	reload_button = new wxButton(this, -1, _("Re&load"));
@@ -130,10 +131,10 @@ DialogAutomation::DialogAutomation(agi::Context *c)
 	reload_autoload_button->Bind(wxEVT_BUTTON, &DialogAutomation::OnReloadAutoload, this);
 
 	// add headers to list view
-	list->InsertColumn(0, "", wxLIST_FORMAT_CENTER, 20);
-	list->InsertColumn(1, _("Name"), wxLIST_FORMAT_LEFT, 140);
-	list->InsertColumn(2, _("Filename"), wxLIST_FORMAT_LEFT, 90);
-	list->InsertColumn(3, _("Description"), wxLIST_FORMAT_LEFT, 330);
+	list->InsertColumn(0, "", wxLIST_FORMAT_CENTER, this->FromDIP(20));
+	list->AppendColumn(_("Name"), wxLIST_FORMAT_LEFT, this->FromDIP(140));
+	list->AppendColumn(_("Filename"), wxLIST_FORMAT_LEFT, this->FromDIP(90));
+	list->AppendColumn( _("Description"), wxLIST_FORMAT_LEFT, this->FromDIP(330));
 
 	// button layout
 	wxSizer *button_box = new wxBoxSizer(wxHORIZONTAL);
@@ -183,7 +184,9 @@ void DialogAutomation::SetScriptInfo(int i, Automation4::Script *script)
 	list->SetItem(i, 2, script->GetPrettyFilename().wstring());
 	list->SetItem(i, 3, to_wx(script->GetDescription()));
 	if (!script->GetLoadedState())
-		list->SetItemBackgroundColour(i, wxColour(255,128,128));
+		list->SetItemBackgroundColour(i, GetSemanticErrorBgColour());
+	else if (!script->GetWarnings().empty())
+		list->SetItemBackgroundColour(i, GetSemanticWarningBgColour());
 	else
 		list->SetItemBackgroundColour(i, list->GetBackgroundColour());
 }
@@ -235,7 +238,7 @@ void DialogAutomation::OnAdd(wxCommandEvent &)
 		OPT_SET("Path/Last/Automation")->SetString(fnpath.parent_path().string());
 
 		if (has_file(local_manager->GetScripts(), fnpath) || has_file(global_manager->GetScripts(), fnpath)) {
-			wxLogError("Script '%s' is already loaded", fname);
+			wxLogError(fmt_tl("Script '%s' is already loaded", fname));
 			continue;
 		}
 
@@ -286,15 +289,21 @@ void DialogAutomation::OnInfo(wxCommandEvent &)
 		});
 
 	if (ei) {
-		info.push_back(fmt_tl("\nScript info:\nName: %s\nDescription: %s\nAuthor: %s\nVersion: %s\nFull path: %s\nState: %s\n\nFeatures provided by script:",
+		info.push_back(fmt_tl("\nScript info:\nName: %s\nDescription: %s\nAuthor: %s\nVersion: %s\nFull path: %s\nState: %s\n",
 			ei->script->GetName(),
 			ei->script->GetDescription(),
 			ei->script->GetAuthor(),
 			ei->script->GetVersion(),
 			ei->script->GetFilename().wstring(),
-			ei->script->GetLoadedState() ? _("Correctly loaded") : _("Failed to load")));
+			ei->script->GetLoadedState() ? (ei->script->GetWarnings().empty() ? _("Correctly loaded") : _("Loaded with warnings")) : _("Failed to load")));
 
-		boost::transform(ei->script->GetMacros(), append_info, [=](const cmd::Command *f) {
+		boost::transform(ei->script->GetWarnings(), append_info, [](std::string s) {
+			return fmt_tl("Warning: %s\n", s);
+		});
+
+		info.push_back(_("Features provided by script:\n"));
+
+		boost::transform(ei->script->GetMacros(), append_info, [this](const cmd::Command *f) {
 			return fmt_tl("    Macro: %s (%s)", f->StrDisplay(context), f->name());
 		});
 		boost::transform(ei->script->GetFilters(), append_info, [](const Automation4::ExportFilter* f) {

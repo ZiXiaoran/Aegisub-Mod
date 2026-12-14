@@ -35,15 +35,19 @@
 #include <wx/combobox.h>
 #include <wx/panel.h>
 #include <wx/timer.h>
+#include <wx/datetime.h>
 
 #include <libaegisub/signal.h>
 
-namespace agi { namespace vfr { class Framerate; } }
+#include <map>
+
+namespace agi::vfr { class Framerate; }
 namespace agi { struct Context; }
 namespace agi { class Time; }
+namespace agi { class OptionValue; }
+namespace cmd { class Command; }
 class AssDialogue;
 class AssStyle;
-class RetinaHelper;
 class SubsTextEditCtrl;
 class TimeEdit;
 class wxButton;
@@ -55,8 +59,6 @@ class wxStyledTextCtrl;
 class wxStyledTextEvent;
 class wxTextCtrl;
 struct AssDialogueBase;
-
-template<class Base> class Placeholder;
 
 /// @brief Main subtitle edit box
 ///
@@ -87,24 +89,47 @@ class SubsEditBox final : public wxPanel {
 	wxCheckBox *comment_box;
 	wxComboBox *style_box;
 	wxButton *style_edit_button;
-	Placeholder<wxComboBox> *actor_box;
+	wxComboBox *actor_box;
 	TimeEdit *start_time;
 	TimeEdit *end_time;
 	TimeEdit *duration;
 	wxSpinCtrl *layer;
 	std::array<wxTextCtrl *, 3> margin;
-	Placeholder<wxComboBox> *effect_box;
+	wxComboBox *effect_box;
 	wxRadioButton *by_time;
 	wxRadioButton *by_frame;
 	wxTextCtrl *char_count;
 	wxCheckBox *split_box;
 
 	wxSizer *top_sizer;
-	wxSizer *middle_right_sizer;
 	wxSizer *middle_left_sizer;
+	wxSizer *middle_right_sizer;
 	wxSizer *bottom_sizer;
 
-	std::unique_ptr<RetinaHelper> retina_helper;
+	/// 图标按钮列表，用于响应图标大小变更
+	std::vector<std::pair<wxBitmapButton*, cmd::Command*>> icon_buttons;
+	/// 工具栏按钮（带命令名），用于按 AegiKit.ini 控制显隐
+	std::vector<std::pair<wxBitmapButton*, std::string>> toolbar_buttons;
+	wxTimer toolbar_timer;
+	wxSizerItem *toolbar_spacer = nullptr;
+	wxDateTime toolbar_ini_time;
+	std::string toolbar_time_mode = "time";
+	bool toolbar_time_done = false;
+	bool toolbar_applied = false;
+	bool toolbar_hide_dir = false;
+	bool toolbar_show_prev = true;
+
+public:
+	void ApplyToolbarVisibility();
+	void ApplyInitialTimeMode();
+private:
+	void OnToolbarTimer(wxTimerEvent&);
+
+	/// 图标大小变更信号连接
+	agi::signal::Connection icon_size_slot;
+
+	/// 图标大小变更时刷新按钮
+	void OnIconSizeChange(agi::OptionValue const& opt);
 
 	void SetControlsState(bool state);
 	/// @brief Update times of selected lines
@@ -155,8 +180,10 @@ class SubsEditBox final : public wxPanel {
 	void OnEffectChange(wxCommandEvent &);
 	void OnSize(wxSizeEvent &event);
 	void OnSplit(wxCommandEvent&);
+	void DoOnSplit(bool show_original);
 
-	void SetPlaceholderCtrl(wxControl *ctrl, wxString const& value);
+	/// 更新原文编辑框的字体设置，使其与用户自定义的字幕编辑框字体一致
+	void UpdateSecondaryEditorFont();
 
 	/// @brief Set a field in each selected line to a specified value
 	/// @param set   Callable which updates a passed line
@@ -197,6 +224,60 @@ class SubsEditBox final : public wxPanel {
 	void CallCommand(const char *cmd_name);
 
 	void SetDurationField();
+
+	// ---- wheel nudge + adjustment tip ----
+	wxWindow *nudge_tip = nullptr;
+	wxWindow *nudge_frame = nullptr;
+	wxStaticText *nudge_label = nullptr;
+	wxWindow *nudge_target = nullptr;
+	int nudge_base = 0;
+	/// Per-field baseline for the currently active line
+	std::map<wxWindow *, int> nudge_bases;
+	AssDialogue *nudge_line = nullptr;
+	int NudgeBaseFor(wxWindow *field);
+	void NudgeEnsureBases();
+	std::vector<wxWindow *> NudgeFieldList();
+	bool NudgeTargetValid(wxWindow *field) const;
+	int nudge_last = 0;
+	bool nudge_adjusted = false;
+	bool nudge_committing = false;
+	bool nudge_dismissing = false;
+	int nudge_miss_count = 0;
+	bool nudge_alt_down = false;
+	bool nudge_status_shown = false;
+	wxToolTip *nudge_tip_obj = nullptr;
+	void *nudge_tt = nullptr;
+	bool nudge_tt_added = false;
+	bool nudge_tt_need_fix = false;
+	int nudge_tt_want_left = 0;
+	int nudge_tt_want_bottom = 0;
+	int nudge_tt_last_x = 0;
+	int nudge_tt_last_y = 0;
+	wxWindow *nudge_tooltip_field = nullptr;
+	bool nudge_tooltip_suspended = false;
+	wxString nudge_saved_tooltip;
+	int nudge_fade = 0;
+	int nudge_fade_target = 6;
+	bool nudge_fade_bound = false;
+	wxTimer nudge_fade_timer;
+	wxTimer nudge_track_timer;
+	void StartNudgeFade();
+	void ApplyNudgeFade();
+	void HideNudgeTipFade();
+	void DismissNudge();
+	void NudgeTrack();
+	void NudgeApplyWheel(wxWindow *field, bool up, bool alt);
+	void PlaceNudgeTooltip();
+	bool NudgeTipReallyVisible();
+	void ReanchorNudge();
+
+	void SetupNudgeField(wxWindow *field);
+	void StartNudge(wxWindow *field);
+	void StopNudge();
+	void RefreshNudge();
+	void ShowNudgeTip(wxString const &text);
+	int NudgeFieldValue(wxWindow *field) const;
+	void NudgeSetValue(wxWindow *field, int value);
 
 	SubsTextEditCtrl *edit_ctrl;
 	wxTextCtrl *secondary_editor;

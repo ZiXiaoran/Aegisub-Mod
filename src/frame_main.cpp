@@ -53,6 +53,7 @@
 #include "project.h"
 #include "subs_controller.h"
 #include "subs_edit_box.h"
+#include "theme.h"
 #include "utils.h"
 #include "version.h"
 #include "video_box.h"
@@ -61,13 +62,13 @@
 
 #include <libaegisub/dispatch.h>
 #include <libaegisub/log.h>
-#include <libaegisub/make_unique.h>
 
 #include <wx/dnd.h>
 #include <wx/msgdlg.h>
 #include <wx/sizer.h>
 #include <wx/statline.h>
 #include <wx/sysopt.h>
+#include <wx/toolbar.h>
 
 enum {
 	ID_APP_TIMER_STATUSCLEAR = 12002
@@ -88,16 +89,18 @@ public:
 		std::vector<agi::fs::path> files;
 		for (wxString const& fn : filenames)
 			files.push_back(from_wx(fn));
-		agi::dispatch::Main().Async([=] { context->project->LoadList(files); });
+		agi::dispatch::Main().Async([=, this] { context->project->LoadList(files); });
 		return true;
 	}
 };
 
 FrameMain::FrameMain()
-: wxFrame(nullptr, -1, "", wxDefaultPosition, wxSize(920,700), wxDEFAULT_FRAME_STYLE | wxCLIP_CHILDREN)
-, context(agi::make_unique<agi::Context>())
+: wxFrame(nullptr, -1, "")
+, context(std::make_unique<agi::Context>())
 {
 	StartupLog("Entering FrameMain constructor");
+
+	SetSize(FromDIP(wxSize(920, 700)));
 
 #ifdef __WXGTK__
 	// XXX HACK XXX
@@ -108,12 +111,17 @@ FrameMain::FrameMain()
 	setlocale(LC_NUMERIC, "C");
 #endif
 
+	StartupLog("Set frame size");
+	this->SetClientSize(this->FromDIP(wxSize(920, 700)));
+
 	StartupLog("Initializing context controls");
-	context->ass->AddCommitListener(&FrameMain::UpdateTitle, this);
-	context->subsController->AddFileOpenListener(&FrameMain::OnSubtitlesOpen, this);
-	context->subsController->AddFileSaveListener(&FrameMain::UpdateTitle, this);
-	context->project->AddAudioProviderListener(&FrameMain::OnAudioOpen, this);
-	context->project->AddVideoProviderListener(&FrameMain::OnVideoOpen, this);
+	signal_connections = agi::signal::make_vector({
+		context->ass->AddCommitListener(&FrameMain::UpdateTitle, this),
+		context->subsController->AddFileOpenListener(&FrameMain::OnSubtitlesOpen, this),
+		context->subsController->AddFileSaveListener(&FrameMain::UpdateTitle, this),
+		context->project->AddAudioProviderListener(&FrameMain::OnAudioOpen, this),
+		context->project->AddVideoProviderListener(&FrameMain::OnVideoOpen, this),
+	});
 
 	StartupLog("Initializing context frames");
 	context->parent = this;
@@ -124,11 +132,11 @@ FrameMain::FrameMain()
 
 	StartupLog("Initialize toolbar");
 	wxSystemOptions::SetOption("msw.remap", 0);
-	OPT_SUB("App/Show Toolbar", &FrameMain::EnableToolBar, this);
+	opt_connections.push_back(OPT_SUB("App/Show Toolbar", &FrameMain::EnableToolBar, this));
 	EnableToolBar(*OPT_GET("App/Show Toolbar"));
 
 	StartupLog("Initialize menu bar");
-	menu::GetMenuBar("main", this, context.get());
+	menu::GetMenuBar("main", this, (wxID_HIGHEST + 1) + 10000, context.get());
 
 	StartupLog("Create status bar");
 	CreateStatusBar(2);
@@ -144,7 +152,7 @@ FrameMain::FrameMain()
 
 	StartupLog("Create views and inner main window controls");
 	InitContents();
-	OPT_SUB("Video/Detached/Enabled", &FrameMain::OnVideoDetach, this);
+	opt_connections.push_back(OPT_SUB("Video/Detached/Enabled", &FrameMain::OnVideoDetach, this));
 
 	StartupLog("Set up drag/drop target");
 	SetDropTarget(new AegisubFileDropTarget(context.get()));
@@ -185,6 +193,11 @@ void FrameMain::InitContents() {
 	StartupLog("Create background panel");
 	auto Panel = new wxPanel(this, -1, wxDefaultPosition, wxDefaultSize, wxTAB_TRAVERSAL | wxCLIP_CHILDREN);
 
+	if (IsDarkMode()) {
+		SetBackgroundColour(wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOW));
+		SetForegroundColour(wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOWTEXT));
+	}
+
 	StartupLog("Create subtitles grid");
 	context->subsGrid = new BaseGrid(Panel, context.get());
 
@@ -205,9 +218,9 @@ void FrameMain::InitContents() {
 	TopSizer->Add(videoBox, 0, wxEXPAND, 0);
 	TopSizer->Add(ToolsSizer, 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 5);
 	MainSizer = new wxBoxSizer(wxVERTICAL);
-	MainSizer->Add(new wxStaticLine(Panel),0,wxEXPAND | wxALL,0);
-	MainSizer->Add(TopSizer,0,wxEXPAND | wxALL,0);
-	MainSizer->Add(context->subsGrid,1,wxEXPAND | wxALL,0);
+	MainSizer->Add(new wxStaticLine(Panel),0,wxEXPAND,0);
+	MainSizer->Add(TopSizer,0,wxEXPAND,0);
+	MainSizer->Add(context->subsGrid,1,wxEXPAND,0);
 	Panel->SetSizer(MainSizer);
 
 	StartupLog("Perform layout");
@@ -252,7 +265,7 @@ void FrameMain::UpdateTitle() {
 	newTitle << context->subsController->Filename().filename().wstring();
 
 #ifndef __WXMAC__
-	newTitle << " - Aegisub " << GetAegisubLongVersionString();
+	newTitle << " - Aegisub sgnB " << GetAegisubLongVersionString();
 #endif
 
 #if defined(__WXMAC__)
@@ -276,9 +289,9 @@ void FrameMain::OnVideoOpen(AsyncVideoProvider *provider) {
 	double zoom = context->videoDisplay->GetZoom();
 	wxSize windowSize = GetSize();
 	if (vidx*3*zoom > windowSize.GetX()*4 || vidy*4*zoom > windowSize.GetY()*6)
-		context->videoDisplay->SetZoom(zoom * .25);
+		context->videoDisplay->SetWindowZoom(zoom * .25);
 	else if (vidx*3*zoom > windowSize.GetX()*2 || vidy*4*zoom > windowSize.GetY()*3)
-		context->videoDisplay->SetZoom(zoom * .5);
+		context->videoDisplay->SetWindowZoom(zoom * .5);
 
 	SetDisplayMode(1,-1);
 
@@ -341,6 +354,9 @@ void FrameMain::OnAudioOpen(agi::AudioProvider *provider) {
 void FrameMain::OnSubtitlesOpen() {
 	UpdateTitle();
 	SetDisplayMode(1, 1);
+	// 打开字幕后焦点落在字幕网格，使方向键可直接用于跳行
+	if (context->subsGrid)
+		context->subsGrid->SetFocus();
 }
 
 void FrameMain::OnKeyDown(wxKeyEvent &event) {

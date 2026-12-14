@@ -41,8 +41,6 @@
 #include <setjmp.h>
 
 #ifdef _WIN32
-// MS names some functions differently
-#define	alloca	  _alloca
 #define	inline	  __inline
 
 #include <tchar.h>
@@ -53,6 +51,17 @@
 #endif
 
 #include "MatroskaParser.h"
+
+/* alloca 平台兼容: MSVC 使用 _alloca (定义于 malloc.h),
+ * GCC/Clang 使用 alloca.h, 其余回退到 malloc.h */
+#if defined(_MSC_VER) || defined(__MINGW32__)
+#include <malloc.h>
+#define alloca _alloca
+#elif defined(HAVE_ALLOCA_H) || defined(__GNUC__)
+#include <alloca.h>
+#else
+#include <malloc.h>
+#endif
 
 #ifdef MATROSKA_COMPRESSION_SUPPORT
 #include <zlib.h>
@@ -66,7 +75,7 @@
 
 #define	MAX_STRING_LEN	      1023
 #define	QSEGSIZE	      512
-#define	MAX_TRACKS	      32
+#define	MAX_TRACKS	      64
 #define	MAX_READAHEAD	      (256*1024)
 
 #define	MAXCLUSTER	      (64*1048576)
@@ -195,7 +204,7 @@ struct MatroskaFile {
   struct QueueEntry **QBlocks;
   struct Queue	    *Queues;
   uint64_t	    readPosition;
-  unsigned int	    trackMask;
+  uint64_t	    trackMask;
   uint64_t	    pSegmentTop;  // offset of next byte after the segment
   uint64_t	    tcCluster;    // current cluster timecode
 
@@ -322,20 +331,20 @@ static void   myvsnprintf(char *dest,unsigned dsize,const char *fmt,va_list ap) 
 	}
 	if (*fmt == '0')
 	  zero = 1;
-	state = 2;
+	state = 2; // fallthrough
       case 2:
 	if (*fmt >= '0' && *fmt <= '9') {
 	  width = width * 10 + *fmt++ - '0';
 	  break;
 	}
-	state = 3;
+	state = 3; // fallthrough
       case 3:
 	if (*fmt == 'l') {
 	  ++ll;
 	  ++fmt;
 	  break;
 	}
-	state = 4;
+	state = 4; // fallthrough
       case 4:
 	switch (*fmt) {
 	  case 's':
@@ -546,9 +555,13 @@ static inline uint64_t	filepos(MatroskaFile *mf) {
   return mf->bufbase + mf->bufpos;
 }
 
-static void   readbytes(MatroskaFile *mf,void *buffer,int len) {
+static void   readbytes(MatroskaFile *mf,void *buffer,uint64_t len) {
   char	*cp = buffer;
-  int	nb = mf->buflen - mf->bufpos;
+
+  if (mf->buflen < mf->bufpos)
+      errorjmp(mf,"Unreachable: buffer position larger than buffer length : %d > %d",mf->buflen,mf->bufpos);
+
+  uint64_t	nb = mf->buflen - mf->bufpos;
 
   if (nb > len)
     nb = len;
@@ -572,10 +585,13 @@ static void   readbytes(MatroskaFile *mf,void *buffer,int len) {
 }
 
 static void   skipbytes(MatroskaFile *mf,uint64_t len) {
-  unsigned int	    nb = mf->buflen - mf->bufpos;
+  if (mf->buflen < mf->bufpos)
+      errorjmp(mf,"Unreachable: buffer position larger than buffer length : %d > %d",mf->buflen,mf->bufpos);
+
+  uint64_t    nb = mf->buflen - mf->bufpos;
 
   if (nb > len)
-    nb = (int)len;
+    nb = len;
 
   mf->bufpos += nb;
   len -= nb;
@@ -782,6 +798,28 @@ static MKFLOAT readFloat(MatroskaFile *mf,unsigned int len) {
   if (len!=4 && len!=8)
     errorjmp(mf,"Invalid float size in readFloat: %u",len);
 
+#define zero_process  \
+do {                  \
+  shift = 0;          \
+  f.v = 0;            \
+} while (0)
+
+#define inf_process               \
+do {                              \
+  if (ui & 0x80000000)            \
+    f.v = LL(0x8000000000000000); \
+  else                            \
+    f.v = LL(0x7fffffffffffffff); \
+} while (0)
+
+#define shift_process     \
+do {                      \
+  if (shift < 0)          \
+    f.v = f.v >> -shift;  \
+  else if (shift > 0)     \
+    f.v = f.v << shift;   \
+} while (0)
+
 #ifdef MATROSKA_INTEGER_ONLY
   if (len == 4) {
     unsigned  ui = (unsigned)readUInt(mf,(unsigned)len);
@@ -790,43 +828,40 @@ static MKFLOAT readFloat(MatroskaFile *mf,unsigned int len) {
       f.v = -f.v;
     shift = (ui >> 23) & 0xff;
     if (shift == 0) // assume 0
-zero:
-      shift = 0, f.v = 0;
+      zero_process;
     else if (shift == 255)
-inf:
-      if (ui & 0x80000000)
-	f.v = LL(0x8000000000000000);
-      else
-	f.v = LL(0x7fffffffffffffff);
+      inf_process;
     else {
       shift += -127 + 9;
       if (shift > 39)
-	goto inf;
-shift:
-      if (shift < 0)
-	f.v = f.v >> -shift;
-      else if (shift > 0)
-	f.v = f.v << shift;
+        inf_process;
+      shift_process;
     }
-  } else if (len == 8) {
+  }
+  else {
     uint64_t  ui = readUInt(mf,(unsigned)len);
     f.v = (ui & LL(0xfffffffffffff)) | LL(0x10000000000000);
     if (ui & 0x80000000)
       f.v = -f.v;
     shift = (int)((ui >> 52) & 0x7ff);
     if (shift == 0) // assume 0
-      goto zero;
+      zero_process;
     else if (shift == 2047)
-      goto inf;
+      inf_process;
     else {
       shift += -1023 - 20;
       if (shift > 10)
-	goto inf;
-      goto shift;
+        inf_process;
+      shift_process;
     }
   }
 
   return f;
+
+#undef zero_process
+#undef inf_process
+#undef shift_process
+
 #else
   if (len==4) {
     u.ui = (unsigned int)readUInt(mf,(unsigned)len);
@@ -843,7 +878,7 @@ shift:
 }
 
 static void readString(MatroskaFile *mf,uint64_t len,char *buffer,int buflen) {
-  unsigned int	  nread;
+  uint64_t	  nread;
 
   if (buflen<1)
     errorjmp(mf,"Invalid buffer size in readString: %d",buflen);
@@ -851,7 +886,7 @@ static void readString(MatroskaFile *mf,uint64_t len,char *buffer,int buflen) {
   nread = buflen - 1;
 
   if (nread > len)
-    nread = (int)len;
+    nread = len;
 
   readbytes(mf,buffer,nread);
   len -= nread;
@@ -863,7 +898,7 @@ static void readString(MatroskaFile *mf,uint64_t len,char *buffer,int buflen) {
 }
 
 static void readLangCC(MatroskaFile *mf, uint64_t len, char lcc[4]) {
-  unsigned  todo = len > 3 ? 3 : (int)len;
+  uint64_t  todo = len > 3 ? 3 : len;
 
   lcc[0] = lcc[1] = lcc[2] = lcc[3] = 0;
   readbytes(mf, lcc, todo);
@@ -1161,7 +1196,7 @@ static void parseVideoInfo(MatroskaFile *mf,uint64_t toplen,struct TrackInfo *ti
       break;
     case 0x54b2: // DisplayUnit
       v = readUInt(mf,(unsigned)len);
-      if (v>2)
+      if (v>4)
 	errorjmp(mf,"Invalid DisplayUnit: %d",(int)v);
       ti->AV.Video.DisplayUnit = (unsigned char)v;
       break;
@@ -1343,7 +1378,7 @@ static void parseTrackEntry(MatroskaFile *mf,uint64_t toplen) {
       }
       else
 	cp = alloca(cplen);
-      readbytes(mf,cp,(int)cplen);
+      readbytes(mf,cp,cplen);
       break;
     case 0x258688: // CodecName
       skipbytes(mf,len);
@@ -1413,7 +1448,7 @@ static void parseTrackEntry(MatroskaFile *mf,uint64_t toplen) {
 		    return;
 		  cslen = (unsigned)len;
 		  cs = alloca(cslen);
-		  readbytes(mf, cs, (int)cslen);
+		  readbytes(mf, cs, cslen);
 		  break;
 	      ENDFOR(mf);
 	      break;
@@ -2135,6 +2170,7 @@ static void parseBlockGroup(MatroskaFile *mf,uint64_t toplen,uint64_t timecode, 
 blockex:
       cur = start = filepos(mf);
       len = tmplen = toplen;
+      // fallthrough
     case 0xa1: // Block
       have_block = 1;
 
@@ -2147,7 +2183,7 @@ blockex:
 
       for (tracknum=0;tracknum<mf->nTracks;++tracknum)
 	if (mf->Tracks[tracknum]->Number == trackid) {
-	  if (mf->trackMask & (1<<tracknum)) // ignore this block
+	  if (mf->trackMask & (ONE<<tracknum)) // ignore this block
 	    break;
 	  goto found;
 	}
@@ -2410,13 +2446,14 @@ static int  readMoreBlocks(MatroskaFile *mf) {
 	  readUInt(mf,(unsigned)len);
 	  break;
 	case 0x5854: { // SilentTracks
-	  unsigned  stmask = 0, i, trk;
+	  // unsigned  stmask = 0;
+	  unsigned  i, trk;
 	  FOREACH(mf, len)
 	    case 0x58d7: // SilentTrackNumber
 	      trk = (unsigned)readUInt(mf, (unsigned)len);
 	      for (i = 0; i < mf->nTracks; ++i)
 		if (mf->Tracks[i]->Number == trk) {
-		  stmask |= 1 << i;
+		  // stmask |= 1 << i;
 		  break;
 		}
 	      break;
@@ -2460,7 +2497,7 @@ ex:
 
 // this is almost the same as readMoreBlocks, except it ensures
 // there are no partial frames queued, however empty queues are ok
-static int  fillQueues(MatroskaFile *mf,unsigned int mask) {
+static int  fillQueues(MatroskaFile *mf,uint64_t mask) {
   unsigned    i,j;
   int	      ret = 0;
 
@@ -2468,7 +2505,7 @@ static int  fillQueues(MatroskaFile *mf,unsigned int mask) {
     j = 0;
 
     for (i=0;i<mf->nTracks;++i)
-      if (mf->Queues[i].head && !(mask & (1<<i)))
+      if (mf->Queues[i].head && !(mask & (ONE<<i)))
 	++j;
 
     if (j>0) // have at least some frames
@@ -2477,7 +2514,7 @@ static int  fillQueues(MatroskaFile *mf,unsigned int mask) {
     if ((ret = readMoreBlocks(mf)) < 0) {
       j = 0;
       for (i=0;i<mf->nTracks;++i)
-	if (mf->Queues[i].head && !(mask & (1<<i)))
+	if (mf->Queues[i].head && !(mask & (ONE<<i)))
 	  ++j;
       if (j) // we adjusted some blocks
 	return 0;
@@ -2640,7 +2677,7 @@ ok:
     mf->readPosition = mf->Cues[mf->nCues - 1].Position + mf->pSegment;
     mf->tcCluster = mf->Cues[mf->nCues - 1].Time / mf->Seg.TimecodeScale;
   }
-  mf->trackMask = ~(1 << vtrack);
+  mf->trackMask = ~(ONE << vtrack);
 
   do
     while (mf->Queues[vtrack].head)
@@ -2897,7 +2934,8 @@ uint64_t     mkv_GetSegmentTop(MatroskaFile *mf) {
 
 void  mkv_Seek(MatroskaFile *mf,uint64_t timecode,unsigned flags) {
   int		i,j,m,ret;
-  unsigned	n,z,mask;
+  unsigned	n,z;
+  uint64_t	mask;
   uint64_t	m_kftime[MAX_TRACKS];
   unsigned char	m_seendf[MAX_TRACKS];
 
@@ -2989,7 +3027,7 @@ void  mkv_Seek(MatroskaFile *mf,uint64_t timecode,unsigned flags) {
 found:
   
 	  for (n=0;n<mf->nTracks;++n)
-	    if (!(mf->trackMask & (1<<n)) && m_kftime[n]==MAXU64 &&
+	    if (!(mf->trackMask & (ONE<<n)) && m_kftime[n]==MAXU64 &&
 		m_seendf[n] && j>0)
 	    {
 	      // we need to restart the search from prev cue
@@ -3024,7 +3062,7 @@ again:;
 	for (n=z=0;n<mf->nTracks;++n)
 	  if (m_kftime[n]==MAXU64 || (mf->Queues[n].head && mf->Queues[n].head->Start>=m_kftime[n])) {
 	    ++z;
-	    mask |= 1<<n;
+	    mask |= ONE<<n;
 	  }
 
 	if (z==mf->nTracks)
@@ -3108,7 +3146,7 @@ int	      mkv_TruncFloat(MKFLOAT f) {
 
 #define	FTRACK	0xffffffff
 
-void	      mkv_SetTrackMask(MatroskaFile *mf,unsigned int mask) {
+void	      mkv_SetTrackMask(MatroskaFile *mf,uint64_t mask) {
   unsigned int	  i;
 
   if (mf->flags & MPF_ERROR)
@@ -3117,12 +3155,12 @@ void	      mkv_SetTrackMask(MatroskaFile *mf,unsigned int mask) {
   mf->trackMask = mask;
 
   for (i=0;i<mf->nTracks;++i)
-    if (mask & (1<<i))
+    if (mask & (ONE<<i))
       ClearQueue(mf,&mf->Queues[i]);
 }
 
 int	      mkv_ReadFrame(MatroskaFile *mf,
-			    unsigned int mask,unsigned int *track,
+			    uint64_t mask,unsigned int *track,
 			    uint64_t *StartTime,uint64_t *EndTime,
 			    uint64_t *FilePos,unsigned int *FrameSize,
 			    unsigned int *FrameFlags)
@@ -3136,14 +3174,14 @@ int	      mkv_ReadFrame(MatroskaFile *mf,
   do {
     // extract required frame, use block with the lowest timecode
     for (j=FTRACK,i=0;i<mf->nTracks;++i)
-      if (!(mask & (1<<i)) && mf->Queues[i].head) {
+      if (!(mask & (ONE<<i)) && mf->Queues[i].head) {
 	j = i;
 	++i;
 	break;
       }
 
     for (;i<mf->nTracks;++i)
-      if (!(mask & (1<<i)) && mf->Queues[i].head &&
+      if (!(mask & (ONE<<i)) && mf->Queues[i].head &&
 	  mf->Queues[j].head->Start > mf->Queues[i].head->Start)
 	j = i;
 
@@ -3168,6 +3206,10 @@ int	      mkv_ReadFrame(MatroskaFile *mf,
   } while (fillQueues(mf,mask)>=0);
 
   return EOF;
+}
+
+uint64_t   mkv_GetFirstTimecodeOffset(MatroskaFile *mf) {
+  return (uint64_t)(mf->firstTimecode * mf->Seg.TimecodeScale);
 }
 
 #ifdef MATROSKA_COMPRESSION_SUPPORT

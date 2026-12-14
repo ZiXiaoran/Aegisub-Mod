@@ -86,6 +86,9 @@ public:
 	/// @param enableByFrame If true, frame numbers are displayed
 	void SetByFrame(bool enableByFrame);
 
+	/// @brief Whether the field currently shows frames
+	bool IsByFrame() const { return byFrame; }
+
 	/// Constructor
 	/// @param parent Parent window
 	/// @param id Window id

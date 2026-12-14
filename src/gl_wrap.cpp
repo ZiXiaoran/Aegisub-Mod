@@ -21,14 +21,13 @@
 
 #include "gl_wrap.h"
 
+#include <libresrc.h>
 #include <wx/colour.h>
 
-#ifdef HAVE_OPENGL_GL_H
-#include <OpenGL/gl.h>
-#include <OpenGL/glext.h>
+#ifdef __APPLE__
+#include <OpenGL/gl3.h>
 #else
-#include <GL/gl.h>
-#include "gl/glext.h"
+#include <GL/glcorearb.h>
 #endif
 
 static const float deg2rad = 3.1415926536f / 180.f;
@@ -95,7 +94,7 @@ public:
 OpenGLWrapper::OpenGLWrapper() {
 	line_r = line_g = line_b = line_a = 1.f;
 	fill_r = fill_g = fill_b = fill_a = 1.f;
-	line_width = 1;
+	line_width = 1 * getScaleFactor();
 	transform_pushed = false;
 	smooth = true;
 }
@@ -113,10 +112,24 @@ static inline Vector2D interp(Vector2D p1, Vector2D p2, float t) {
 }
 
 void OpenGLWrapper::DrawDashedLine(Vector2D p1, Vector2D p2, float step) const {
-	step /= (p2 - p1).Len();
-	for (float t = 0; t < 1.f; t += 2 * step) {
-		DrawLine(interp(p1, p2, t), interp(p1, p2, t + step));
+	float len = (p2 - p1).Len();
+	if (len < 0.01f) return;
+	step /= len;
+
+	// 统计线段数后一次性绘制，避免逐段DrawLine调用开销
+	int n = 0;
+	for (float t = 0; t < 1.f; t += 2 * step)
+		++n;
+	if (n == 0) return;
+
+	SetModeLine();
+	VertexArray buf(2, n * 2);
+	int i = 0;
+	for (float t = 0; t < 1.f; t += 2 * step, ++i) {
+		buf.Set(i * 2, interp(p1, p2, t));
+		buf.Set(i * 2 + 1, interp(p1, p2, std::min(t + step, 1.f)));
 	}
+	buf.Draw(GL_LINES);
 }
 
 void OpenGLWrapper::DrawEllipse(Vector2D center, Vector2D radius) const {
@@ -249,7 +262,7 @@ void OpenGLWrapper::SetLineColour(wxColour col, float alpha, int width) {
 	line_g = col.Green() / 255.f;
 	line_b = col.Blue() / 255.f;
 	line_a = alpha;
-	line_width = width;
+	line_width = width * getScaleFactor();
 }
 
 void OpenGLWrapper::SetFillColour(wxColour col, float alpha) {
@@ -401,11 +414,11 @@ void OpenGLWrapper::SetScale(Vector2D scale) {
 	glScalef(scale.X() / 100.f, scale.Y() / 100.f, 1.f);
 }
 
-void OpenGLWrapper::SetRotation(float x, float y, float z) {
+void OpenGLWrapper::SetRotation(float x, float y, float z, float zScale) {
 	PrepareTransform();
 	float matrix[16] = { 2500, 0, 0, 0, 0, 2500, 0, 0, 0, 0, 1, 1, 0, 0, 2500, 2500 };
 	glMultMatrixf(matrix);
-	glScalef(1.f, 1.f, 8.f);
+	glScalef(1.f, 1.f, 8.f / zScale);
 	glRotatef(y, 0.f, -1.f, 0.f);
 	glRotatef(x, -1.f, 0.f, 0.f);
 	glRotatef(z, 0.f, 0.f, -1.f);

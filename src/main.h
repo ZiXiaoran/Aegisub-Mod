@@ -31,6 +31,8 @@
 
 #include "aegisublocale.h"
 
+#include <vector>
+
 #ifndef wxUSE_EXCEPTIONS
 #error wxWidgets is compiled without exceptions support. Aegisub requires exceptions support in wxWidgets to run safely.
 #endif
@@ -39,6 +41,11 @@ class FrameMain;
 namespace agi {
 	struct Context;
 }
+
+/// 关闭当前日志 JsonEmitter，释放文件句柄，使日志文件可被删除
+void CloseLogEmitter();
+/// 创建新的日志 JsonEmitter 并订阅到日志系统
+void RotateLogEmitter();
 
 class AegisubApp : public wxApp {
 	friend class FrameMain;
@@ -71,6 +78,8 @@ public:
 		override
 #endif
 	;
+	// 返回 frames 向量地址，MCP 模块通过它动态获取当前活动 Context
+	std::vector<FrameMain*>* GetFrames() { return &frames; }
 };
 
 wxDECLARE_APP(AegisubApp);

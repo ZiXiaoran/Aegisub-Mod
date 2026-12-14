@@ -70,7 +70,7 @@ wxWindow *AssTransformFramerateFilter::GetConfigDialogWindow(wxWindow *parent, a
 	auto FromVideo = new wxButton(base,-1,_("From &video"));
 	if (Input.IsLoaded()) {
 		initialInput = fmt_wx("%2.3f", Input.FPS());
-		FromVideo->Bind(wxEVT_BUTTON, [=](wxCommandEvent&) {
+		FromVideo->Bind(wxEVT_BUTTON, [c, this](wxCommandEvent&) {
 			InputFramerate->SetValue(fmt_wx("%g", c->project->Timecodes().FPS()));
 		});
 	}
@@ -78,9 +78,9 @@ wxWindow *AssTransformFramerateFilter::GetConfigDialogWindow(wxWindow *parent, a
 		initialInput = "23.976";
 		FromVideo->Enable(false);
 	}
-	InputFramerate = new wxTextCtrl(base,-1,initialInput,wxDefaultPosition,wxSize(60,20));
-	InputSizer->Add(InputFramerate,0,wxEXPAND | wxLEFT,5);
-	InputSizer->Add(FromVideo,0,wxEXPAND | wxLEFT,5);
+	InputFramerate = new wxTextCtrl(base,-1,initialInput);
+	InputSizer->Add(InputFramerate, 0, wxEXPAND);
+	InputSizer->Add(FromVideo, 0, wxEXPAND | wxLEFT, 5);
 	InputSizer->AddStretchSpacer(1);
 
 	// Output sizers
@@ -90,7 +90,7 @@ wxWindow *AssTransformFramerateFilter::GetConfigDialogWindow(wxWindow *parent, a
 
 	// Output top line
 	RadioOutputVFR = new wxRadioButton(base,-1,_("V&ariable"),wxDefaultPosition,wxDefaultSize,wxRB_GROUP);
-	OutputSizerTop->Add(RadioOutputVFR,0,wxEXPAND,0);
+	OutputSizerTop->Add(RadioOutputVFR, wxEXPAND);
 
 	// Output bottom line
 	RadioOutputCFR = new wxRadioButton(base,-1,_("&Constant: "));
@@ -99,9 +99,9 @@ wxWindow *AssTransformFramerateFilter::GetConfigDialogWindow(wxWindow *parent, a
 		RadioOutputVFR->Enable(false);
 		RadioOutputCFR->SetValue(true);
 	}
-	OutputFramerate = new wxTextCtrl(base,-1,initialOutput,wxDefaultPosition,wxSize(60,20));
-	OutputSizerBottom->Add(RadioOutputCFR,0,wxEXPAND,0);
-	OutputSizerBottom->Add(OutputFramerate,0,wxEXPAND | wxLEFT,5);
+	OutputFramerate = new wxTextCtrl(base,-1,initialOutput);
+	OutputSizerBottom->Add(RadioOutputCFR, wxEXPAND);
+	OutputSizerBottom->Add(OutputFramerate, 0, wxEXPAND | wxLEFT, 5);
 	OutputSizerBottom->AddStretchSpacer(1);
 
 	// Reverse checkbox
@@ -113,7 +113,7 @@ wxWindow *AssTransformFramerateFilter::GetConfigDialogWindow(wxWindow *parent, a
 
 	// Main window
 	auto MainSizer = new wxFlexGridSizer(3,2,5,10);
-	MainSizer->Add(new wxStaticText(base,-1,_("Input framerate: ")),0,wxEXPAND | wxALIGN_CENTER_VERTICAL,0);
+	MainSizer->Add(new wxStaticText(base,-1,_("Input framerate: ")),0,wxEXPAND,0);
 	MainSizer->Add(InputSizer,0,wxEXPAND,0);
 	MainSizer->Add(new wxStaticText(base,-1,_("Output: ")),0,wxALIGN_CENTER_VERTICAL,0);
 	MainSizer->Add(OutputSizer,0,wxEXPAND,0);
@@ -152,7 +152,7 @@ static int trunc_cs(int time) {
 	return (time / 10) * 10;
 }
 
-void AssTransformFramerateFilter::TransformTimeTags(std::string const& name, AssOverrideParameter *curParam, void *curData) {
+void AssTransformFramerateFilter::TransformTimeTags(std::string const&, AssOverrideParameter *curParam, void *curData) {
 	VariableDataType type = curParam->GetType();
 	if (type != VariableDataType::INT && type != VariableDataType::FLOAT) return;
 
@@ -214,6 +214,7 @@ int AssTransformFramerateFilter::ConvertTime(int time) {
 	int frameStart = Output.TimeAtFrame(frame);
 	int frameEnd = Output.TimeAtFrame(frame + 1);
 	int frameDur = frameEnd - frameStart;
+	if (frameDur == 0) return Input.TimeAtFrame(frame);
 	double dist = double(time - frameStart) / frameDur;
 
 	int newStart = Input.TimeAtFrame(frame);

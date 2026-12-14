@@ -41,10 +41,11 @@
 #include "ass_style.h"
 #include "compat.h"
 
+#include <libaegisub/ass/karaoke.h>
 #include <libaegisub/exception.h>
 #include <libaegisub/log.h>
 #include <libaegisub/lua/utils.h>
-#include <libaegisub/make_unique.h>
+#include <libaegisub/string.h>
 
 #include <algorithm>
 #include <boost/algorithm/string/case_conv.hpp>
@@ -55,37 +56,47 @@ namespace {
 	using namespace agi::lua;
 
 	DEFINE_EXCEPTION(BadField, Automation4::MacroRunError);
+	[[noreturn]]
 	BadField bad_field(const char *expected_type, const char *name, const char *line_clasee)
 	{
-		return BadField(std::string("Invalid or missing field '") + name + "' in '" + line_clasee + "' class subtitle line (expected " + expected_type + ")");
+		throw BadField(agi::Str("Invalid or missing field '", name, "' in '", line_clasee, "' class subtitle line (expected ", expected_type, ")"));
+	}
+
+	void get_field(lua_State *L, const char *name, const char *line_class, int (*p)(lua_State *, int))
+	{
+		lua_getfield(L, -1, name);
+		if (!p(L, -1))
+			bad_field("string", name, line_class);
 	}
 
 	std::string get_string_field(lua_State *L, const char *name, const char *line_class)
 	{
-		lua_getfield(L, -1, name);
-		if (!lua_isstring(L, -1))
-			throw bad_field("string", name, line_class);
-		std::string ret(lua_tostring(L, -1));
+		get_field(L, name, line_class, lua_isstring);
+		std::string ret(lua_tostring(L, -1), lua_strlen(L, -1));
+		lua_pop(L, 1);
+		return ret;
+	}
+
+	agi::Color get_color_field(lua_State *L, const char *name, const char *line_class)
+	{
+		get_field(L, name, line_class, lua_isstring);
+		agi::Color ret(std::string_view(lua_tostring(L, -1), lua_strlen(L, -1)));
 		lua_pop(L, 1);
 		return ret;
 	}
 
 	double get_double_field(lua_State *L, const char *name, const char *line_class)
 	{
-		lua_getfield(L, -1, name);
-		if (!lua_isnumber(L, -1))
-			throw bad_field("number", name, line_class);
+		get_field(L, name, line_class, lua_isnumber);
 		double ret = lua_tonumber(L, -1);
 		lua_pop(L, 1);
 		return ret;
 	}
 
-	int get_int_field(lua_State *L, const char *name, const char *line_class)
+	long get_int_field(lua_State *L, const char *name, const char *line_class)
 	{
-		lua_getfield(L, -1, name);
-		if (!lua_isnumber(L, -1))
-			throw bad_field("number", name, line_class);
-		int ret = lua_tointeger(L, -1);
+		get_field(L, name, line_class, lua_isnumber);
+		long ret = lua_tointeger(L, -1);
 		lua_pop(L, 1);
 		return ret;
 	}
@@ -94,7 +105,7 @@ namespace {
 	{
 		lua_getfield(L, -1, name);
 		if (!lua_isboolean(L, -1))
-			throw bad_field("boolean", name, line_class);
+			bad_field("boolean", name, line_class);
 		bool ret = !!lua_toboolean(L, -1);
 		lua_pop(L, 1);
 		return ret;
@@ -126,12 +137,13 @@ namespace {
 
 	template<typename T, typename U>
 	const T *check_cast_constptr(const U *value) {
-		return typeid(const T) == typeid(*value) ? static_cast<const T *>(value) : nullptr;
+		auto& value_ref = *value;
+		return typeid(const T) == typeid(value_ref) ? static_cast<const T *>(value) : nullptr;
 	}
 }
 
 namespace Automation4 {
-	LuaAssFile::~LuaAssFile() { }
+	LuaAssFile::~LuaAssFile() = default;
 
 	void LuaAssFile::CheckAllowModify()
 	{
@@ -170,16 +182,16 @@ namespace Automation4 {
 			set_field(L, "start_time", dia->Start);
 			set_field(L, "end_time", dia->End);
 
-			set_field(L, "style", dia->Style);
-			set_field(L, "actor", dia->Actor);
-			set_field(L, "effect", dia->Effect);
+			set_field(L, "style", std::string(dia->Style));
+			set_field(L, "actor", std::string(dia->Actor));
+			set_field(L, "effect", std::string(dia->Effect));
 
 			set_field(L, "margin_l", dia->Margin[0]);
 			set_field(L, "margin_r", dia->Margin[1]);
 			set_field(L, "margin_t", dia->Margin[2]);
 			set_field(L, "margin_b", dia->Margin[2]);
 
-			set_field(L, "text", dia->Text);
+			set_field(L, "text", std::string(dia->Text));
 
 			// create extradata table
 			lua_newtable(L);
@@ -256,17 +268,18 @@ namespace Automation4 {
 
 		std::unique_ptr<AssEntry> result;
 		if (lclass == "info")
-			result = agi::make_unique<AssInfo>(get_string_field(L, "key", "info"), get_string_field(L, "value", "info"));
+			result = std::make_unique<AssInfo>(get_string_field(L, "key", "info"),
+			                                   get_string_field(L, "value", "info"));
 		else if (lclass == "style") {
 			auto sty = new AssStyle;
 			result.reset(sty);
 			sty->name = get_string_field(L, "name", "style");
 			sty->font = get_string_field(L, "fontname", "style");
 			sty->fontsize = get_double_field(L, "fontsize", "style");
-			sty->primary = get_string_field(L, "color1", "style");
-			sty->secondary = get_string_field(L, "color2", "style");
-			sty->outline = get_string_field(L, "color3", "style");
-			sty->shadow = get_string_field(L, "color4", "style");
+			sty->primary = get_color_field(L, "color1", "style");
+			sty->secondary = get_color_field(L, "color2", "style");
+			sty->outline = get_color_field(L, "color3", "style");
+			sty->shadow = get_color_field(L, "color4", "style");
 			sty->bold = get_bool_field(L, "bold", "style");
 			sty->italic = get_bool_field(L, "italic", "style");
 			sty->underline = get_bool_field(L, "underline", "style");
@@ -286,7 +299,7 @@ namespace Automation4 {
 			sty->UpdateData();
 		}
 		else if (lclass == "dialogue") {
-			assert(ass != 0); // since we need AssFile::AddExtradata
+			assert(ass != nullptr); // since we need AssFile::AddExtradata
 			auto dia = new AssDialogue;
 			result.reset(dia);
 
@@ -326,6 +339,12 @@ namespace Automation4 {
 		}
 
 		return result;
+	}
+
+	std::unique_ptr<AssEntry> LuaAssFile::LuaToTrackedAssEntry(lua_State *L) {
+		std::unique_ptr<AssEntry> e = LuaToAssEntry(L, ass);
+		allocated_lines.push_back(e.get());
+		return e;
 	}
 
 	int LuaAssFile::ObjectIndexRead(lua_State *L)
@@ -388,7 +407,7 @@ namespace Automation4 {
 			// Just in case an insane user inserted non-info lines into the
 			// script info section...
 			while (lines[i]) ++i;
-			lines_to_delete.emplace_back(agi::make_unique<AssInfo>(info));
+			lines_to_delete.emplace_back(std::make_unique<AssInfo>(info));
 			lines[i++] = lines_to_delete.back().get();
 		}
 		script_info_copied = true;
@@ -453,15 +472,15 @@ namespace Automation4 {
 				// insert
 				CheckBounds(n);
 
-				auto e = LuaToAssEntry(L, ass);
+				auto e = LuaToTrackedAssEntry(L);
 				modification_type |= modification_mask(e.get());
 				QueueLineForDeletion(n - 1);
 				AssignLine(n - 1, std::move(e));
 			}
 			else {
-				// delete
-				lua_remove(L, 1);
-				lua_remove(L, 1);
+				// delete: 清空栈后压入索引，供 ObjectDelete 使用
+				lua_settop(L, 0);
+				lua_pushinteger(L, n);
 				ObjectDelete(L);
 			}
 		}
@@ -542,7 +561,7 @@ namespace Automation4 {
 
 		for (int i = 1; i <= n; i++) {
 			lua_pushvalue(L, i);
-			auto e = LuaToAssEntry(L, ass);
+			auto e = LuaToTrackedAssEntry(L);
 			modification_type |= modification_mask(e.get());
 
 			if (lines.empty()) {
@@ -586,7 +605,7 @@ namespace Automation4 {
 		new_entries.reserve(n - 1);
 		for (int i = 2; i <= n; i++) {
 			lua_pushvalue(L, i);
-			auto e = LuaToAssEntry(L, ass);
+			auto e = LuaToTrackedAssEntry(L);
 			modification_type |= modification_mask(e.get());
 			InsertLine(new_entries, i - 2, std::move(e));
 			lua_pop(L, 1);
@@ -594,7 +613,7 @@ namespace Automation4 {
 		lines.insert(lines.begin() + before - 1, new_entries.begin(), new_entries.end());
 	}
 
-	void LuaAssFile::ObjectGarbageCollect(lua_State *L)
+	void LuaAssFile::ObjectGarbageCollect(lua_State *)
 	{
 		references--;
 		if (!references) delete this;
@@ -626,6 +645,7 @@ namespace Automation4 {
 	int LuaAssFile::LuaParseKaraokeData(lua_State *L)
 	{
 		auto e = LuaToAssEntry(L, ass);
+		ScopedTrackedAssEntry tracked_entry(allocated_lines, e.get());
 		auto dia = check_cast_constptr<AssDialogue>(e.get());
 		argcheck(L, !!dia, 1, "Subtitle line must be a dialogue line");
 
@@ -643,7 +663,8 @@ namespace Automation4 {
 		set_field(L, "text_stripped", "");
 		lua_rawseti(L, -2, idx++);
 
-		AssKaraoke kara(dia, false, false);
+		agi::ass::Karaoke kara;
+		SetKaraokeLine(kara, dia, false, false);
 		for (auto const& syl : kara) {
 			lua_createtable(L, 0, 6);
 			set_field(L, "duration", syl.duration);
@@ -734,6 +755,7 @@ namespace Automation4 {
 	void LuaAssFile::Cancel()
 	{
 		for (auto& line : lines_to_delete) line.release();
+		for (AssEntry *line : allocated_lines) delete line;
 		references--;
 		if (!references) delete this;
 	}
@@ -744,8 +766,7 @@ namespace Automation4 {
 	, can_modify(can_modify)
 	, can_set_undo(can_set_undo)
 	{
-		for (auto& line : ass->Info)
-			lines.push_back(nullptr);
+		lines.insert(lines.end(), ass->Info.size(), nullptr);
 		for (auto& line : ass->Styles)
 			lines.push_back(&line);
 		for (auto& line : ass->Events)

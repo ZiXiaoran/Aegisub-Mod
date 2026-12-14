@@ -37,11 +37,15 @@
 #include "audio_karaoke.h"
 #include "audio_timing.h"
 #include "options.h"
+#include "theme.h"
 #include "project.h"
 #include "toggle_bitmap.h"
 #include "utils.h"
 
 #include <cmath>
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <wx/panel.h>
 #include <wx/slider.h>
 #include <wx/scrolbar.h>
@@ -49,6 +53,16 @@
 #include <wx/slider.h>
 #include <wx/string.h>
 #include <wx/toolbar.h>
+
+namespace {
+	/// Maximum height of the audio box, in pixels. Dragging the sash further down
+	/// will not make the box any taller.
+	constexpr int kAudioBoxMaxHeight = 360;
+constexpr int kHorizontalZoomBottom = 30;   ///< 水平缩放滑块最底端的刻度
+	/// Minimum height of the audio box, in pixels.
+	/// Minimum audio box height in logical pixels (DIP), scaled by the UI factor at runtime.
+	constexpr int kAudioBoxMinHeightDIP = 120;
+}
 
 enum {
 	Audio_Horizontal_Zoom = 1600,
@@ -61,7 +75,7 @@ AudioBox::AudioBox(wxWindow *parent, agi::Context *context)
 , controller(context->audioController.get())
 , context(context)
 , audio_open_connection(context->audioController->AddAudioPlayerOpenListener(&AudioBox::OnAudioOpen, this))
-, panel(new wxPanel(this, -1, wxDefaultPosition, wxDefaultSize, wxTAB_TRAVERSAL | wxBORDER_RAISED))
+, panel(new wxPanel(this, -1, wxDefaultPosition, wxDefaultSize, wxTAB_TRAVERSAL | (IsDarkMode() ? wxBORDER_SIMPLE : wxBORDER_RAISED)))
 , audioDisplay(new AudioDisplay(panel, context->audioController.get(), context))
 , HorizontalZoom(new wxSlider(panel, Audio_Horizontal_Zoom, -OPT_GET("Audio/Zoom/Horizontal")->GetInt(), -50, 30, wxDefaultPosition, wxDefaultSize, wxSL_VERTICAL|wxSL_BOTH))
 , VerticalZoom(new wxSlider(panel, Audio_Vertical_Zoom, OPT_GET("Audio/Zoom/Vertical")->GetInt(), 0, 100, wxDefaultPosition, wxDefaultSize, wxSL_VERTICAL|wxSL_BOTH|wxSL_INVERSE))
@@ -87,10 +101,10 @@ AudioBox::AudioBox(wxWindow *parent, agi::Context *context)
 	wxSizer *VertVolArea = new wxBoxSizer(wxVERTICAL);
 	VertVolArea->Add(VertVol,1,wxEXPAND,0);
 
-	auto link_btn = new ToggleBitmap(panel, context, "audio/opt/vertical_link", 16, "Audio", wxSize(20, -1));
+	auto link_btn = new ToggleBitmap(panel, context, "audio/opt/vertical_link", 16, "Audio", FromDIP(wxSize(20, -1)));
 	link_btn->SetMaxSize(wxDefaultSize);
-	VertVolArea->Add(link_btn, 0, wxRIGHT | wxEXPAND, 0);
-	OPT_SUB("Audio/Link", &AudioBox::OnVerticalLink, this);
+	VertVolArea->Add(link_btn, 0, wxEXPAND, 0);
+	audio_link_connection = OPT_SUB("Audio/Link", &AudioBox::OnVerticalLink, this);
 
 	// Top sizer
 	wxSizer *TopSizer = new wxBoxSizer(wxHORIZONTAL);
@@ -111,13 +125,26 @@ AudioBox::AudioBox(wxWindow *parent, agi::Context *context)
 	wxSizer *audioSashSizer = new wxBoxSizer(wxHORIZONTAL);
 	audioSashSizer->Add(panel, 1, wxEXPAND);
 	SetSizerAndFit(audioSashSizer);
-	SetMinSize(wxSize(-1, OPT_GET("Audio/Display Height")->GetInt()));
-	SetMinimumSizeY(panel->GetSize().GetHeight());
+	// Clamp the stored height as well, so an already-too-tall value cannot
+	// exceed the cap (the user config is only rewritten on drag).
+	const int min_height = FromDIP(kAudioBoxMinHeightDIP);
+	const int initial_height = int(std::clamp<int64_t>(OPT_GET("Audio/Display Height")->GetInt(),
+	                                                      min_height, kAudioBoxMaxHeight));
+	SetMinSize(wxSize(-1, initial_height));
+	// The sizer only honours the minimum size, but the window is created at the fitted
+	// (collapsed) height, so apply the stored height explicitly as well.
+	SetSize(wxSize(-1, initial_height));
+	// Minimum height the audio box may be dragged down to. The Aegisub default used the
+	// panel's initial height (measured ~228 px here), which made the box impossible to
+	// shrink any further; 120 px is a deliberate, smaller floor.
+	SetMinimumSizeY(min_height);
+
 
 	audioDisplay->Bind(wxEVT_MOUSEWHEEL, &AudioBox::OnMouseWheel, this);
 
-	audioDisplay->SetZoomLevel(-HorizontalZoom->GetValue());
-	audioDisplay->SetAmplitudeScale(pow(mid(1, VerticalZoom->GetValue(), 100) / 50.0, 3));
+	// Route through the same mapping as the slider so the stored value is respected.
+	SetHorizontalZoom(-HorizontalZoom->GetValue());
+	audioDisplay->SetAmplitudeScale(pow(std::clamp(VerticalZoom->GetValue(), 1, 100) / 50.0, 3));
 }
 
 BEGIN_EVENT_TABLE(AudioBox,wxSashWindow)
@@ -129,7 +156,7 @@ END_EVENT_TABLE()
 void AudioBox::OnMouseWheel(wxMouseEvent &evt) {
 	if (!ForwardMouseWheelEvent(audioDisplay, evt))
 		return;
-	bool zoom = evt.CmdDown() != OPT_GET("Audio/Wheel Default to Zoom")->GetBool();
+	bool zoom = evt.CmdDown() != OPT_GET("Audio/Wheel Default to Zoom")->GetBool() || evt.ShiftDown();
 	if (!zoom) {
 		int amount = -evt.GetWheelRotation();
 		// If the user did a horizontal scroll the amount should be inverted
@@ -145,7 +172,11 @@ void AudioBox::OnMouseWheel(wxMouseEvent &evt) {
 		mouse_zoom_accum += evt.GetWheelRotation();
 		int zoom_delta = mouse_zoom_accum / evt.GetWheelDelta();
 		mouse_zoom_accum %= evt.GetWheelDelta();
-		SetHorizontalZoom(audioDisplay->GetZoomLevel() + zoom_delta);
+		if (evt.ShiftDown()) {
+			SetVerticalZoom(OPT_GET("Audio/Zoom/Vertical")->GetInt() + 3 * zoom_delta);
+		} else {
+			SetHorizontalZoom(audioDisplay->GetZoomLevel() + zoom_delta);
+		}
 	}
 }
 
@@ -154,6 +185,8 @@ void AudioBox::OnSashDrag(wxSashEvent &event) {
 		return;
 
 	int new_height = std::min(event.GetDragRect().GetHeight(), GetParent()->GetSize().GetHeight() - 1);
+	// Height cap: dragging further down does nothing.
+	new_height = std::min(new_height, kAudioBoxMaxHeight);
 
 	SetMinSize(wxSize(-1, new_height));
 	GetParent()->Layout();
@@ -169,20 +202,40 @@ void AudioBox::OnSashDrag(wxSashEvent &event) {
 void AudioBox::OnHorizontalZoom(wxScrollEvent &event) {
 	// Negate the value since we want zoom out to be on bottom and zoom in on top,
 	// but the control doesn't want negative on bottom and positive on top.
-	SetHorizontalZoom(-event.GetPosition());
+	// Zoom-in half keeps the discrete levels; the zoom-out half is continuous so that the
+	// bottom of the slider is exactly the capped range without a visible step.
+	const int position = event.GetPosition();
+	if (position > 0) {
+		audioDisplay->SetZoomOutFraction(double(position) / kHorizontalZoomBottom);
+		HorizontalZoom->SetValue(position);
+		return;
+	}
+	SetHorizontalZoom(-position);
 }
 
 void AudioBox::SetHorizontalZoom(int new_zoom) {
-	audioDisplay->SetZoomLevel(new_zoom);
-	HorizontalZoom->SetValue(-new_zoom);
+	if (new_zoom >= 0) {
+		audioDisplay->SetZoomLevel(new_zoom);
+		HorizontalZoom->SetValue(-new_zoom);
+	}
+	else {
+		const double fraction = std::min(1.0, double(-new_zoom) / kHorizontalZoomBottom);
+		audioDisplay->SetZoomOutFraction(fraction);
+		HorizontalZoom->SetValue(int(std::lround(fraction * kHorizontalZoomBottom)));
+	}
 	OPT_SET("Audio/Zoom/Horizontal")->SetInt(new_zoom);
 }
 
 void AudioBox::OnVerticalZoom(wxScrollEvent &event) {
-	int pos = mid(1, event.GetPosition(), 100);
+	SetVerticalZoom(event.GetPosition());
+}
+
+void AudioBox::SetVerticalZoom(int new_zoom) {
+	int pos = std::clamp(new_zoom, 1, 100);
 	OPT_SET("Audio/Zoom/Vertical")->SetInt(pos);
 	double value = pow(pos / 50.0, 3);
 	audioDisplay->SetAmplitudeScale(value);
+	VerticalZoom->SetValue(pos);
 	if (!VolumeBar->IsEnabled()) {
 		VolumeBar->SetValue(pos);
 		controller->SetVolume(value);
@@ -190,14 +243,14 @@ void AudioBox::OnVerticalZoom(wxScrollEvent &event) {
 }
 
 void AudioBox::OnVolume(wxScrollEvent &event) {
-	int pos = mid(1, event.GetPosition(), 100);
+	int pos = std::clamp(event.GetPosition(), 1, 100);
 	OPT_SET("Audio/Volume")->SetInt(pos);
 	controller->SetVolume(pow(pos / 50.0, 3));
 }
 
 void AudioBox::OnVerticalLink(agi::OptionValue const& opt) {
 	if (opt.GetBool()) {
-		int pos = mid(1, VerticalZoom->GetValue(), 100);
+		int pos = std::clamp(VerticalZoom->GetValue(), 1, 100);
 		double value = pow(pos / 50.0, 3);
 		controller->SetVolume(value);
 		VolumeBar->SetValue(pos);
@@ -206,7 +259,7 @@ void AudioBox::OnVerticalLink(agi::OptionValue const& opt) {
 }
 
 void AudioBox::OnAudioOpen() {
-	controller->SetVolume(pow(mid(1, VolumeBar->GetValue(), 100) / 50.0, 3));
+	controller->SetVolume(pow(std::clamp(VolumeBar->GetValue(), 1, 100) / 50.0, 3));
 }
 
 void AudioBox::ShowKaraokeBar(bool show) {
@@ -230,7 +283,18 @@ void AudioBox::ScrollAudioBy(int pixel_amount) {
 	audioDisplay->ScrollBy(pixel_amount);
 }
 
-void AudioBox::ScrollToActiveLine() {
-	if (controller->GetTimingController())
-		audioDisplay->ScrollTimeRangeInView(controller->GetTimingController()->GetIdealVisibleTimeRange());
+void AudioBox::ScrollToActiveLine(ScrollMode mode) {
+	if (controller->GetTimingController()) {
+		switch (mode) {
+			case ScrollMode::Range:
+				audioDisplay->ScrollTimeRangeInView(controller->GetTimingController()->GetIdealVisibleTimeRange());
+				break;
+			case ScrollMode::Start:
+				audioDisplay->ScrollTimeToCenter(controller->GetTimingController()->GetActiveLineRange().begin());
+				break;
+			case ScrollMode::End:
+				audioDisplay->ScrollTimeToCenter(controller->GetTimingController()->GetActiveLineRange().end());
+				break;
+		}
+	}
 }

@@ -49,8 +49,7 @@
 			"R"
 		],
 		"audio/play/selection" : [
-			"S",
-			"Space"
+			"S"
 		],
 		"audio/play/selection/after" : [
 			"W"
@@ -128,10 +127,10 @@
 		"edit/line/delete" : [
 			"Ctrl-Backspace"
 		],
-		"edit/line/duplicate/shift" : [
+		"edit/line/split/before" : [
 			"Ctrl-D"
 		],
-		"edit/line/duplicate/shift_back" : [
+		"edit/line/split/after" : [
 			"Ctrl-Shift-D"
 		],
 		"edit/line/paste" : [
@@ -223,6 +222,9 @@
 		"video/play" : [
 			"Ctrl-P"
 		],
+		"video/play/line" : [
+			"Space"
+		],
 		"video/zoom/in" : [
 			"Ctrl-KP_Add"
 		],
@@ -272,6 +274,9 @@
 	"Subtitle Grid" : {
 		"subtitle/select/all" : [
 			"Ctrl-A"
+		],
+		"grid/fold/toggle" : [
+			"Enter"
 		],
 		"video/frame/next" : [
 			"Right"
@@ -348,13 +353,16 @@
 			"Alt-Left"
 		],
 		"video/tool/clip" : [
-			"H"
+			"J"
 		],
 		"video/tool/cross" : [
 			"A"
 		],
 		"video/tool/drag" : [
 			"S"
+		],
+		"video/tool/perspective": [
+			"G"
 		],
 		"video/tool/rotate/xy" : [
 			"F"
@@ -363,10 +371,10 @@
 			"D"
 		],
 		"video/tool/scale" : [
-			"G"
+			"H"
 		],
 		"video/tool/vector_clip" : [
-			"J"
+			"K"
 		]
 	}
 }

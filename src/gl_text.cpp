@@ -46,13 +46,12 @@
 #include <algorithm>
 #include <boost/noncopyable.hpp>
 
-#ifdef HAVE_OPENGL_GL_H
-#include <OpenGL/gl.h>
+#ifdef __APPLE__
+#include <OpenGL/gl3.h>
 #else
-#include <GL/gl.h>
+#include <GL/glcorearb.h>
 #endif
 
-namespace {
 /// @class OpenGLTextGlyph
 /// @brief Struct storing the information needed to draw a glyph
 struct OpenGLTextGlyph {
@@ -217,8 +216,6 @@ public:
 	}
 };
 
-}
-
 OpenGLText::OpenGLText() { }
 OpenGLText::~OpenGLText() { }
 
@@ -236,6 +233,18 @@ void OpenGLText::SetFont(std::string const& face, int size, bool bold, bool ital
 	font.SetWeight(bold ? wxFONTWEIGHT_BOLD : wxFONTWEIGHT_NORMAL);
 
 	// Delete all old data
+	textures.clear();
+	glyphs.clear();
+}
+
+void OpenGLText::SetFont(const wxFont& newFont) {
+	// 字体未变更时直接返回
+	if (font == newFont) return;
+
+	// 设置字体
+	font = newFont;
+
+	// 清除旧的纹理和字形数据
 	textures.clear();
 	glyphs.clear();
 }

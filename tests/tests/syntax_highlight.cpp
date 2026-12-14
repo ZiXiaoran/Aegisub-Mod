@@ -18,13 +18,13 @@
 #include <main.h>
 
 class MockSpellChecker : public agi::SpellChecker {
-	void AddWord(std::string const&) override { }
-	void RemoveWord(std::string const&) override { }
-	bool CanAddWord(std::string const&) override { return false; }
-	bool CanRemoveWord(std::string const&) override { return false; }
-	std::vector<std::string> GetSuggestions(std::string const&) override { return std::vector<std::string>(); }
+	void AddWord(std::string_view) override { }
+	void RemoveWord(std::string_view) override { }
+	bool CanAddWord(std::string_view) override { return false; }
+	bool CanRemoveWord(std::string_view) override { return false; }
+	std::vector<std::string> GetSuggestions(std::string_view) override { return std::vector<std::string>(); }
 	std::vector<std::string> GetLanguageList() override { return std::vector<std::string>(); }
-	bool CheckWord(std::string const& word) override { return word != "incorrect"; }
+	bool CheckWord(std::string_view word) override { return word != "incorrect"; }
 };
 
 using namespace agi::ass;
@@ -74,19 +74,71 @@ TEST(lagi_syntax, spellcheck) {
 }
 
 TEST(lagi_syntax, drawing) {
-	tok_str("incorrect{\\p1}m 10 10{\\p}correct", false,
+	tok_str("incorrect{\\clip(m 10 10 l 20 20 c)\\p1}m 10 10 b 0 0 0 100 100 0{\\p}correct", false,
 		expect_style(ss::SPELLING, 9u);
 		expect_style(ss::OVERRIDE, 1u);
 		expect_style(ss::PUNCTUATION, 1u);
+		expect_style(ss::TAG, 4u);
+		expect_style(ss::PUNCTUATION, 1u);
+		expect_style(ss::DRAWING_CMD, 1u);
+		expect_style(ss::NORMAL, 1u);
+		expect_style(ss::DRAWING_X, 2u);
+		expect_style(ss::NORMAL, 1u);
+		expect_style(ss::DRAWING_Y, 2u);
+		expect_style(ss::NORMAL, 1u);
+		expect_style(ss::DRAWING_CMD, 1u);
+		expect_style(ss::NORMAL, 1u);
+		expect_style(ss::DRAWING_X, 2u);
+		expect_style(ss::NORMAL, 1u);
+		expect_style(ss::DRAWING_Y, 2u);
+		expect_style(ss::NORMAL, 1u);
+		expect_style(ss::DRAWING_CMD, 1u);
+		expect_style(ss::PUNCTUATION, 2u);
 		expect_style(ss::TAG, 1u);
 		expect_style(ss::PARAMETER, 1u);
 		expect_style(ss::OVERRIDE, 1u);
-		expect_style(ss::DRAWING, 7u);
+		expect_style(ss::DRAWING_CMD, 1u);
+		expect_style(ss::NORMAL, 1u);
+		expect_style(ss::DRAWING_X, 2u);
+		expect_style(ss::NORMAL, 1u);
+		expect_style(ss::DRAWING_Y, 2u);
+		expect_style(ss::NORMAL, 1u);
+		expect_style(ss::DRAWING_CMD, 1u);
+		expect_style(ss::NORMAL, 1u);
+		expect_style(ss::DRAWING_X, 1u);
+		expect_style(ss::NORMAL, 1u);
+		expect_style(ss::DRAWING_Y, 1u);
+		expect_style(ss::NORMAL, 1u);
+		expect_style(ss::DRAWING_X, 1u);
+		expect_style(ss::NORMAL, 1u);
+		expect_style(ss::DRAWING_Y, 3u);
+		expect_style(ss::NORMAL, 1u);
+		expect_style(ss::DRAWING_ENDPOINT_X, 4u);
+		expect_style(ss::DRAWING_ENDPOINT_Y, 1u);
 		expect_style(ss::OVERRIDE, 1u);
 		expect_style(ss::PUNCTUATION, 1u);
 		expect_style(ss::TAG, 1u);
 		expect_style(ss::OVERRIDE, 1u);
 		expect_style(ss::NORMAL, 7u);
+	);
+}
+
+TEST(lagi_syntax, drawing_without_m) {
+	tok_str("{\\p1}l 100 100 0 100", false,
+		expect_style(ss::OVERRIDE, 1u);
+		expect_style(ss::PUNCTUATION, 1u);
+		expect_style(ss::TAG, 1u);
+		expect_style(ss::PARAMETER, 1u);
+		expect_style(ss::OVERRIDE, 1u);
+		expect_style(ss::ERROR, 1u);
+		expect_style(ss::NORMAL, 1u);
+		expect_style(ss::ERROR, 3u);
+		expect_style(ss::NORMAL, 1u);
+		expect_style(ss::ERROR, 3u);
+		expect_style(ss::NORMAL, 1u);
+		expect_style(ss::ERROR, 1u);
+		expect_style(ss::NORMAL, 1u);
+		expect_style(ss::ERROR, 3u);
 	);
 }
 
@@ -158,6 +210,81 @@ TEST(lagi_syntax, fn_space) {
 		expect_style(ss::PUNCTUATION, 1u);
 		expect_style(ss::TAG, 2u);
 		expect_style(ss::PARAMETER, 13u);
+		expect_style(ss::OVERRIDE, 1u);
+	);
+}
+
+/// VSFilterMod 扩展 \rnd 系列整体作为标签名高亮，不被 \r 拆分
+TEST(lagi_syntax, vsmod_rnd_tags) {
+	tok_str("{\\rnd5}", false,
+		expect_style(ss::OVERRIDE, 1u);
+		expect_style(ss::PUNCTUATION, 1u);
+		expect_style(ss::TAG, 4u);
+		expect_style(ss::OVERRIDE, 1u);
+	);
+
+	tok_str("{\\rndx5.5}", false,
+		expect_style(ss::OVERRIDE, 1u);
+		expect_style(ss::PUNCTUATION, 1u);
+		expect_style(ss::TAG, 7u);
+		expect_style(ss::OVERRIDE, 1u);
+	);
+
+	tok_str("{\\rnds&HFF&}", false,
+		expect_style(ss::OVERRIDE, 1u);
+		expect_style(ss::PUNCTUATION, 1u);
+		expect_style(ss::TAG, 6u);
+		expect_style(ss::PARAMETER, 3u);
+		expect_style(ss::OVERRIDE, 1u);
+	);
+}
+
+/// VSFilterMod 扩展 \moves3/\moves4 整体作为标签名高亮，尾数字不被拆分为参数
+TEST(lagi_syntax, vsmod_moves_tags) {
+	tok_str("{\\moves3(5,6,7)}", false,
+		expect_style(ss::OVERRIDE, 1u);
+		expect_style(ss::PUNCTUATION, 1u);
+		expect_style(ss::TAG, 6u);
+		expect_style(ss::PUNCTUATION, 1u);
+		expect_style(ss::PARAMETER, 1u);
+		expect_style(ss::PUNCTUATION, 1u);
+		expect_style(ss::PARAMETER, 1u);
+		expect_style(ss::PUNCTUATION, 1u);
+		expect_style(ss::PARAMETER, 1u);
+		expect_style(ss::PUNCTUATION, 1u);
+		expect_style(ss::OVERRIDE, 1u);
+	);
+
+	tok_str("{\\moves4(1,2,3)}", false,
+		expect_style(ss::OVERRIDE, 1u);
+		expect_style(ss::PUNCTUATION, 1u);
+		expect_style(ss::TAG, 6u);
+		expect_style(ss::PUNCTUATION, 1u);
+		expect_style(ss::PARAMETER, 1u);
+		expect_style(ss::PUNCTUATION, 1u);
+		expect_style(ss::PARAMETER, 1u);
+		expect_style(ss::PUNCTUATION, 1u);
+		expect_style(ss::PARAMETER, 1u);
+		expect_style(ss::PUNCTUATION, 1u);
+		expect_style(ss::OVERRIDE, 1u);
+	);
+}
+
+/// \r 后跟普通样式名（含 nd 开头但非 \rnd 系列参数形式）仍按样式名参数处理
+TEST(lagi_syntax, reset_with_style_name) {
+	tok_str("{\\rDefault}", false,
+		expect_style(ss::OVERRIDE, 1u);
+		expect_style(ss::PUNCTUATION, 1u);
+		expect_style(ss::TAG, 1u);
+		expect_style(ss::PARAMETER, 7u);
+		expect_style(ss::OVERRIDE, 1u);
+	);
+
+	tok_str("{\\rndstyle}", false,
+		expect_style(ss::OVERRIDE, 1u);
+		expect_style(ss::PUNCTUATION, 1u);
+		expect_style(ss::TAG, 1u);
+		expect_style(ss::PARAMETER, 7u);
 		expect_style(ss::OVERRIDE, 1u);
 	);
 }

@@ -14,11 +14,9 @@
 //
 // Aegisub Project http://www.aegisub.org/
 
-#include <libaegisub/fs_fwd.h>
 #include <libaegisub/signal.h>
 #include <libaegisub/vfr.h>
-
-#include <boost/filesystem/path.hpp>
+#include <libaegisub/fs.h>
 #include <memory>
 #include <vector>
 
@@ -49,19 +47,24 @@ class Project {
 	DialogProgress *progress = nullptr;
 	agi::Context *context = nullptr;
 
+	/// 持久化信号连接，防止对象销毁后回调悬空
+	std::vector<agi::signal::Connection> opt_connections;
+
 	void ShowError(wxString const& message);
 	void ShowError(std::string const& message);
 
 	bool DoLoadSubtitles(agi::fs::path const& path, std::string encoding, ProjectProperties &properties);
-	void DoLoadAudio(agi::fs::path const& path, bool quiet);
-	bool DoLoadVideo(agi::fs::path const& path);
+	bool DoLoadSubtitlesWithVideoSync(agi::fs::path const& path, std::string encoding, ProjectProperties &properties);
+	/// @param interactive false 时（如 MCP 调用）加载失败不弹错误对话框，直接抛出异常
+	void DoLoadAudio(agi::fs::path const& path, bool quiet, bool interactive);
+	bool DoLoadVideo(agi::fs::path const& path, bool interactive);
 	void DoLoadTimecodes(agi::fs::path const& path);
 	void DoLoadKeyframes(agi::fs::path const& path);
 
 	void LoadUnloadFiles(ProjectProperties properties);
+	void SyncVideoSubtitleDirFromCurrentScript(bool reload_subtitles);
+	void OnSubtitlesSaved();
 	void UpdateRelativePaths();
-	void ReloadAudio();
-	void ReloadVideo();
 
 	void SetPath(agi::fs::path& var, const char *token, const char *mru, agi::fs::path const& value);
 
@@ -70,15 +73,20 @@ public:
 	~Project();
 
 	void LoadSubtitles(agi::fs::path path, std::string encoding="", bool load_linked=true);
+	/// @brief 更新字幕文件路径并重算脚本内相对路径
+	/// @param path 新的字幕文件路径
+	void SetSubtitlesFilename(agi::fs::path path);
 	void CloseSubtitles();
 	bool CanLoadSubtitlesFromVideo() const { return video_has_subtitles; }
 
-	void LoadAudio(agi::fs::path path);
+	void LoadAudio(agi::fs::path path, bool interactive = true);
+	void ReloadAudio();
 	void CloseAudio();
 	agi::AudioProvider *AudioProvider() const { return audio_provider.get(); }
 	agi::fs::path const& AudioName() const { return audio_file; }
 
-	void LoadVideo(agi::fs::path path);
+	void LoadVideo(agi::fs::path path, bool interactive = true);
+	void ReloadVideo();
 	void CloseVideo();
 	AsyncVideoProvider *VideoProvider() const { return video_provider.get(); }
 	agi::fs::path const& VideoName() const { return video_file; }

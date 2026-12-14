@@ -18,7 +18,16 @@
         { "command" : "time/continuous/end", "text" : "&Make times continuous (change end)" },
         { "command" : "edit/line/recombine" },
         {},
+        { "command" : "video/save/animation" },
+        { "command" : "video/save/clip" },
+        { "command" : "video/import/image_sequence" },
         { "command" : "audio/save/clip" },
+        {},
+        { "command" : "subtitle/apply/mocha", "text" : "Apply Mocha-Motion" },
+        {},
+        { "command" : "grid/fold/create" },
+        { "command" : "grid/fold/toggle" },
+        { "command" : "grid/fold/clear" },
         {},
         { "command" : "edit/line/cut" },
         { "command" : "edit/line/copy" },
@@ -89,6 +98,10 @@
         { "command" : "edit/line/recombine" },
         { "command" : "edit/line/split/by_karaoke" },
         {},
+        { "command" : "grid/fold/open_all" },
+        { "command" : "grid/fold/close_all" },
+        { "command" : "grid/fold/clear_all" },
+        {},
         { "submenu" : "main/subtitle/sort lines", "text" : "Sort All Lines" },
         { "submenu" : "main/subtitle/sort selected lines", "text" : "Sort Selected Lines" },
         { "command" : "grid/swap" },
@@ -111,6 +124,8 @@
         { "command" : "grid/sort/style" },
         { "command" : "grid/sort/actor" },
         { "command" : "grid/sort/effect" },
+        { "command" : "grid/sort/text" },
+        { "command" : "grid/sort/text_stripped" },
         { "command" : "grid/sort/layer" }
     ],
     "main/subtitle/sort selected lines" : [
@@ -119,6 +134,8 @@
         { "command" : "grid/sort/style/selected" },
         { "command" : "grid/sort/actor/selected" },
         { "command" : "grid/sort/effect/selected" },
+        { "command" : "grid/sort/text/selected" },
+        { "command" : "grid/sort/text_stripped/selected" },
         { "command" : "grid/sort/layer/selected" }
     ],
     "main/timing" : [
@@ -142,6 +159,7 @@
         { "command" : "video/close" },
         { "recent" : "Video" },
         { "command" : "video/open/dummy" },
+        { "command" : "video/open/image" },
         { "command" : "video/details" },
         {},
         { "command" : "timecode/open" },
@@ -213,7 +231,6 @@
         { "command" : "help/contents" },
         {},
         { "command" : "help/website" },
-        { "command" : "help/forums" },
         { "command" : "help/bugs" },
         {},
         { "command" : "help/irc" },
@@ -222,12 +239,18 @@
         { "command" : "app/log" }
     ],
     "video_context" : [
+        {"command" :  "video/frame/save/export"},
+        {},
         { "command" : "video/frame/save" },
         { "command" : "video/frame/copy" },
         {},
         { "command" : "video/frame/save/raw" },
         { "command" : "video/frame/copy/raw" },
         {},
-        { "command" : "video/copy_coordinates" }
+        { "command" : "video/frame/save/subs" },
+        { "command" : "video/frame/copy/subs" },
+        {},
+        { "command" : "video/copy_coordinates" },
+        { "command" : "video/pan_reset" }
     ]
 }

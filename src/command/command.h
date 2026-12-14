@@ -16,7 +16,10 @@
 /// @brief Command base class and main header.
 /// @ingroup command
 
+#pragma once
+
 #include <map>
+#include <options.h>
 #include <string>
 #include <vector>
 
@@ -35,10 +38,10 @@ namespace agi { struct Context; }
 #define CMD_TYPE(a) int Type() const override { using namespace cmd; return a; }
 
 #define CMD_ICON(icon) wxBitmap Icon(int size, double scale = 1.0, wxLayoutDirection dir = wxLayout_LeftToRight) const override { \
-	if (size * scale >= 64) return GETIMAGEDIR(icon##_64, scale, dir); \
-	if (size * scale >= 48) return GETIMAGEDIR(icon##_48, scale, dir); \
-	if (size * scale >= 32) return GETIMAGEDIR(icon##_32, scale, dir); \
-	if (size * scale >= 24) return GETIMAGEDIR(icon##_24, scale, dir); \
+	if (OPT_GET("App/Toolbar Icon Size")->GetInt() >= 64) return GETIMAGEDIR(icon##_64, scale, dir); \
+	if (OPT_GET("App/Toolbar Icon Size")->GetInt() >= 48) return GETIMAGEDIR(icon##_48, scale, dir); \
+	if (OPT_GET("App/Toolbar Icon Size")->GetInt() >= 32) return GETIMAGEDIR(icon##_32, scale, dir); \
+	if (OPT_GET("App/Toolbar Icon Size")->GetInt() >= 24) return GETIMAGEDIR(icon##_24, scale, dir); \
 	return GETIMAGEDIR(icon##_16, scale, dir); \
 }
 
@@ -101,12 +104,15 @@ DEFINE_EXCEPTION(CommandNotFound, CommandError);
 		/// Short help string describing what the command does
 		virtual wxString StrHelp() const=0;
 
+		/// Formats the Help text together with the registered hotkey
+		wxString GetTooltip(std::string ht_context) const;
+
 		/// Get this command's type flags
 		/// @return Bitmask of CommandFlags
 		virtual int Type() const { return COMMAND_NORMAL; }
 
 		/// Request icon.
-		/// @param size Icon size.
+		/// @param size Icon size (pixels).
 		virtual wxBitmap Icon(int size, double scale = 1.0, wxLayoutDirection = wxLayout_LeftToRight) const { return wxBitmap{}; }
 
 		/// Command function
@@ -124,7 +130,7 @@ DEFINE_EXCEPTION(CommandNotFound, CommandError);
 		///
 		/// This function should be overridden iff the command's type flags
 		/// include COMMAND_VALIDATE
-		virtual bool Validate(const agi::Context *c) { return true; }
+		virtual bool Validate(const agi::Context *) { return true; }
 
 		/// Is the selectable value represented by this command currently selected?
 		/// @param c Project context
@@ -133,7 +139,7 @@ DEFINE_EXCEPTION(CommandNotFound, CommandError);
 		///
 		/// This function should be overridden iff the command's type flags
 		/// include COMMAND_TOGGLE or COMMAND_RADIO
-		virtual bool IsActive(const agi::Context *c) { return false; }
+		virtual bool IsActive(const agi::Context *) { return false; }
 
 		/// Destructor
 		virtual ~Command() = default;
@@ -147,20 +153,21 @@ DEFINE_EXCEPTION(CommandNotFound, CommandError);
 	void reg(std::unique_ptr<Command> cmd);
 
 	/// Unregister a command.
-	/// @param cmd Command name to unregister. The associated command object is deleted.
-	void unreg(std::string const& name);
+	/// @param name Command name to unregister. The associated command object is deleted.
+	void unreg(std::string_view name);
 
-	/// Call a command.
-	/// @param name Name of the command to call.
-	/// @param c  Current Context.
-	void call(std::string const& name, agi::Context *c);
+	/// @brief 调用命令
+	/// @param name 命令名称
+	/// @param c 当前上下文
+	/// @return 命令验证通过并执行时返回 true，验证不通过时返回 false
+	bool call(std::string_view name, agi::Context *c);
 
 	/// Retrieve a Command object.
-	/// @param Command object.
-	Command* get(std::string const& name);
+	/// @param name Name of the command to retrieve.
+	Command* get(std::string_view name);
 
 	/// Get a list of registered command names
-	std::vector<std::string> get_registered_commands();
+	std::vector<std::string_view> get_registered_commands();
 
 	/// Unregister and deletes all commands
 	void clear();

@@ -14,15 +14,13 @@
 //
 // Aegisub Project http://www.aegisub.org/
 
-/// @file visual_tool.cpp
-/// @brief Base class for visual typesetting functions
-/// @ingroup visual_ts
-
 #include "visual_tool.h"
 
 #include "ass_dialogue.h"
 #include "ass_file.h"
 #include "ass_style.h"
+#include "auto4_base.h"
+#include "colorspace.h"
 #include "compat.h"
 #include "include/aegisub/context.h"
 #include "options.h"
@@ -31,13 +29,17 @@
 #include "video_display.h"
 #include "visual_tool_clip.h"
 #include "visual_tool_drag.h"
+#include "visual_tool_perspective.h"
 #include "visual_tool_vector_clip.h"
 
 #include <libaegisub/ass/time.h>
 #include <libaegisub/format.h>
 #include <libaegisub/of_type_adaptor.h>
+#include <libaegisub/split.h>
+#include <libaegisub/string.h>
 
 #include <algorithm>
+#include <limits>
 
 VisualToolBase::VisualToolBase(VideoDisplay *parent, agi::Context *context)
 : c(context)
@@ -50,23 +52,37 @@ VisualToolBase::VisualToolBase(VideoDisplay *parent, agi::Context *context)
 , shaded_area_alpha_opt(OPT_GET("Colour/Visual Tools/Shaded Area Alpha"))
 , file_changed_connection(c->ass->AddCommitListener(&VisualToolBase::OnCommit, this))
 {
-	int script_w, script_h;
-	c->ass->GetResolution(script_w, script_h);
-	script_res = Vector2D(script_w, script_h);
+	SetResolutions();
 	active_line = GetActiveDialogueLine();
-	connections.push_back(c->selectionController->AddActiveLineListener(&VisualToolBase::OnActiveLineChanged, this));
-	connections.push_back(c->videoController->AddSeekListener(&VisualToolBase::OnSeek, this));
+	connections.emplace_back(c->selectionController->AddActiveLineListener(&VisualToolBase::OnActiveLineChanged, this));
+	// 选中集变化前先清理拖拽状态，避免重建特征时销毁正在拖拽的特征对象
+	connections.emplace_back(c->selectionController->AddSelectionListener([this] {
+		dragging = false;
+		holding = false;
+		OnSelectionChanged();
+	}));
+	connections.emplace_back(c->videoController->AddSeekListener(&VisualToolBase::OnSeek, this));
+	// 控制点大小配置变更时立即重绘，使所有可视化工具的控制点即时生效
+	connections.emplace_back(OPT_SUB("Tool/Visual/Shape Handle Size", [this](agi::OptionValue const&) { this->parent->Render(); }));
 	parent->Bind(wxEVT_MOUSE_CAPTURE_LOST, &VisualToolBase::OnMouseCaptureLost, this);
+}
+
+void VisualToolBase::SetResolutions() {
+	int script_w, script_h, layout_w, layout_h;
+	c->ass->GetResolution(script_w, script_h);
+	c->ass->GetEffectiveLayoutResolution(c, layout_w, layout_h);
+	script_res = Vector2D(script_w, script_h);
+	layout_res = Vector2D(layout_w, layout_h);
 }
 
 void VisualToolBase::OnCommit(int type) {
 	holding = false;
 	dragging = false;
+	// 外部提交可能增删对话行，清除追踪集合以防止野指针
+	modified_lines.clear();
 
 	if (type == AssFile::COMMIT_NEW || type & AssFile::COMMIT_SCRIPTINFO) {
-		int script_w, script_h;
-		c->ass->GetResolution(script_w, script_h);
-		script_res = Vector2D(script_w, script_h);
+		SetResolutions();
 		OnCoordinateSystemsChanged();
 	}
 
@@ -93,6 +109,7 @@ void VisualToolBase::OnSeek(int new_frame) {
 void VisualToolBase::OnMouseCaptureLost(wxMouseCaptureLostEvent &) {
 	holding = false;
 	dragging = false;
+	OnDragCleanup();
 }
 
 void VisualToolBase::OnActiveLineChanged(AssDialogue *new_line) {
@@ -116,12 +133,66 @@ bool VisualToolBase::IsDisplayed(AssDialogue *line) const {
 		&& c->videoController->FrameAtTime(line->End, agi::vfr::END) >= frame;
 }
 
+bool VisualToolBase::OnKeyDown(wxKeyEvent &event) {
+	const int key = event.GetKeyCode();
+	if (key != WXK_DOWN && key != WXK_UP)
+		return false;
+
+	const bool next = key == WXK_DOWN;
+
+	// 特征拖拽进行中仅消费按键，防止跳行中断拖拽导致鼠标捕获泄漏
+	if (dragging) {
+		event.Skip(false);
+		return true;
+	}
+
+	if (holding) {
+		// 不允许终止的交互仅消费按键
+		if (!CanFinishHold()) {
+			event.Skip(false);
+			return true;
+		}
+
+		FinishHoldAndNavigate(next);
+		event.Skip(false);
+		return true;
+	}
+
+	Navigate(next);
+	event.Skip(false);
+	return true;
+}
+
+void VisualToolBase::Navigate(bool next) {
+	if (next)
+		c->selectionController->NextLine();
+	else
+		c->selectionController->PrevLine();
+	parent->SetFocus();
+}
+
+void VisualToolBase::FinishHoldAndNavigate(bool next) {
+	if (holding) {
+		holding = false;
+		UpdateHold();
+		Commit();
+		// 终止交互时释放鼠标捕获，避免视频显示区持续捕获导致后续鼠标交互异常
+		parent->ReleaseMouse();
+	}
+	Navigate(next);
+}
+
 void VisualToolBase::Commit(wxString message) {
 	file_changed_connection.Block();
 	if (message.empty())
 		message = _("visual typesetting");
 
-	commit_id = c->ass->Commit(message, AssFile::COMMIT_DIAG_TEXT, commit_id);
+	// 逐行提交，使撤销快照与监听器（网格/字幕渲染）均走单行快速路径，
+	// 避免多行提交触发的全量复制、全量刷新与字幕轨道重载
+	for (auto line : modified_lines)
+		commit_id = c->ass->Commit(message, AssFile::COMMIT_DIAG_TEXT, commit_id, line);
+	modified_lines.clear();
+
 	file_changed_connection.Unblock();
 }
 
@@ -130,6 +201,10 @@ AssDialogue* VisualToolBase::GetActiveDialogueLine() {
 	if (IsDisplayed(diag))
 		return diag;
 	return nullptr;
+}
+
+void VisualToolBase::SetClientSize(int w, int h) {
+	client_size = Vector2D(w, h);
 }
 
 void VisualToolBase::SetDisplayArea(int x, int y, int w, int h) {
@@ -160,6 +235,19 @@ VisualTool<FeatureType>::VisualTool(VideoDisplay *parent, agi::Context *context)
 }
 
 template<class FeatureType>
+void VisualTool<FeatureType>::OnDragCleanup() {
+	if (dragging) {
+		// 最后帧可能未提交，捕获丢失时确保提交一次
+		if (!modified_lines.empty())
+			Commit();
+		for (auto sel : sel_features)
+			EndDrag(sel);
+		sel_features.clear();
+		active_feature = nullptr;
+	}
+}
+
+template<class FeatureType>
 void VisualTool<FeatureType>::OnMouseEvent(wxMouseEvent &event) {
 	bool left_click = event.LeftDown();
 	bool left_double = event.LeftDClick();
@@ -179,7 +267,9 @@ void VisualTool<FeatureType>::OnMouseEvent(wxMouseEvent &event) {
 		int max_layer = INT_MIN;
 		active_feature = nullptr;
 		for (auto& feature : features) {
-			if (feature.IsMouseOver(mouse_pos) && feature.layer >= max_layer) {
+			ScopedClamp clamp(feature, ClampToVideo(feature.pos, GetAnchorMargin(feature.type, feature.size)));
+			bool over = feature.IsMouseOver(mouse_pos);
+			if (over && feature.layer >= max_layer) {
 				active_feature = &feature;
 				max_layer = feature.layer;
 			}
@@ -187,17 +277,48 @@ void VisualTool<FeatureType>::OnMouseEvent(wxMouseEvent &event) {
 	}
 
 	if (dragging) {
+		// 鼠标捕获丢失时系统可能未投递 LEFT_UP，
+		// 此时收到 LEFT_DOWN 应视为前一次拖拽的隐式结束，
+		// 并重新进行特征检测让本次点击也能正常开始新拖拽
+		if (left_click) {
+			dragging = false;
+			// 使用副本遍历，EndDrag 内可能重建特征并清空 sel_features
+			auto sels = std::vector<FeatureType*>(sel_features.begin(), sel_features.end());
+			for (auto sel : sels)
+				EndDrag(sel);
+			sel_features.clear();
+			active_feature = nullptr;
+			if (parent->HasCapture())
+				parent->ReleaseMouse();
+			// 重新检测特征（dragging 已为 false）
+			int max_layer = INT_MIN;
+			for (auto& feature : features) {
+				ScopedClamp clamp(feature, ClampToVideo(feature.pos, GetAnchorMargin(feature.type, feature.size)));
+				bool over = feature.IsMouseOver(mouse_pos);
+				if (over && feature.layer >= max_layer) {
+					active_feature = &feature;
+					max_layer = feature.layer;
+				}
+			}
+		}
 		// continue drag
-		if (event.LeftIsDown()) {
-			for (auto sel : sel_features)
+		else if (event.LeftIsDown()) {
+			// 使用副本遍历，防止拖拽中特征重建导致迭代器失效
+			auto sels = std::vector<FeatureType*>(sel_features.begin(), sel_features.end());
+			for (auto sel : sels)
 				sel->UpdateDrag(mouse_pos - drag_start, shift_down);
-			for (auto sel : sel_features)
+			for (auto sel : sels)
 				UpdateDrag(sel);
+			// 每帧提交使字幕画面实时跟随，逐行提交走单行快速路径避免全量刷新
 			Commit();
 		}
 		// end drag
 		else {
 			dragging = false;
+
+			// 最后帧可能未提交，结束时确保提交一次
+			if (!modified_lines.empty())
+				Commit();
 
 			// mouse didn't move, fiddle with selection
 			if (active_feature && !active_feature->HasMoved()) {
@@ -208,6 +329,11 @@ void VisualTool<FeatureType>::OnMouseEvent(wxMouseEvent &event) {
 					else
 						SetSelection(active_feature, true);
 				}
+			} else {
+				// 使用副本遍历，EndDrag 内可能重建特征并清空 sel_features
+				auto sels = std::vector<FeatureType*>(sel_features.begin(), sel_features.end());
+				for (auto sel : sels)
+					EndDrag(sel);
 			}
 
 			active_feature = nullptr;
@@ -218,12 +344,18 @@ void VisualTool<FeatureType>::OnMouseEvent(wxMouseEvent &event) {
 	else if (holding) {
 		if (!event.LeftIsDown()) {
 			holding = false;
+			EndHold();
+
+			// 最后帧可能未提交，结束时确保提交一次
+			if (!modified_lines.empty())
+				Commit();
 
 			parent->ReleaseMouse();
 			parent->SetFocus();
 		}
 
 		UpdateHold();
+		// 每帧提交使字幕画面实时跟随，逐行提交走单行快速路径避免全量刷新
 		Commit();
 
 	}
@@ -239,6 +371,22 @@ void VisualTool<FeatureType>::OnMouseEvent(wxMouseEvent &event) {
 			else
 				sel_changed = false;
 
+			// 选中集变化可能触发特征重建（OnSelectionChanged），
+			// 重建后 active_feature 已被置空，重新命中点击位置的特征并恢复选择
+			if (!active_feature) {
+				int max_layer = INT_MIN;
+				for (auto& feature : features) {
+					ScopedClamp clamp(feature, ClampToVideo(feature.pos, GetAnchorMargin(feature.type, feature.size)));
+					bool over = feature.IsMouseOver(mouse_pos);
+					if (over && feature.layer >= max_layer) {
+						active_feature = &feature;
+						max_layer = feature.layer;
+					}
+				}
+				if (active_feature)
+					sel_features.insert(active_feature);
+			}
+
 			if (active_feature->line)
 				c->selectionController->SetActiveLine(active_feature->line);
 
@@ -252,7 +400,6 @@ void VisualTool<FeatureType>::OnMouseEvent(wxMouseEvent &event) {
 		else {
 			if (!alt_down && features.size() > 1) {
 				sel_features.clear();
-				c->selectionController->SetSelectedSet({ c->selectionController->GetActiveLine() });
 			}
 			if (active_line && InitializeHold()) {
 				holding = true;
@@ -271,20 +418,77 @@ void VisualTool<FeatureType>::OnMouseEvent(wxMouseEvent &event) {
 		commit_id = -1;
 }
 
+wxColour VisualToolBase::GetPerLineBaseColor(AssDialogue *) const {
+	return to_wx(highlight_color_primary_opt->GetColor());
+}
+
+wxColour VisualToolBase::GetPerLineOutlineColor(AssDialogue *) const {
+	return to_wx(line_color_secondary_opt->GetColor());
+}
+
+wxColour VisualToolBase::GetPerLineColor(AssDialogue *) const {
+	return to_wx(line_color_primary_opt->GetColor());
+}
+
+template<class FeatureType>
+void VisualTool<FeatureType>::UpdateLineHueMap() {
+	// 特征行集合未变化时跳过重算，避免拖动中位置变化导致颜色闪烁
+	std::set<AssDialogue*> current;
+	for (auto& feature : features) {
+		if (feature.line) current.insert(feature.line);
+	}
+	if (current == line_hue_lines) return;
+	line_hue_lines = std::move(current);
+
+	line_hue_map.clear();
+	std::vector<Vector2D> assigned_pos;
+	std::vector<int> assigned_hues;
+	for (auto& feature : features) {
+		// 每行取第一个特征的位置为锚点，按空间距离贪心分配色相
+		if (!feature.line || line_hue_map.count(feature.line)) continue;
+		int hue = SelectPerLineHue(feature.pos, assigned_pos, assigned_hues);
+		line_hue_map[feature.line] = hue;
+		assigned_pos.push_back(feature.pos);
+		assigned_hues.push_back(hue);
+	}
+}
+
+template<class FeatureType>
+wxColour VisualTool<FeatureType>::GetPerLineColor(AssDialogue *line) const {
+	auto it = line_hue_map.find(line);
+	if (it == line_hue_map.end() || line_hue_map.size() < 2)
+		return VisualToolBase::GetPerLineColor(line);
+
+	// 高饱和高亮度的纯色，近邻行色相在色环上错开、反差最大
+	unsigned char r, g, b;
+	hsv_to_rgb(it->second, 230, 255, &r, &g, &b);
+	return wxColour(r, g, b);
+}
+
+template<class FeatureType>
+wxColour VisualTool<FeatureType>::GetPerLineBaseColor(AssDialogue *line) const {
+	return GetPerLineColor(line);
+}
+
+template<class FeatureType>
+wxColour VisualTool<FeatureType>::GetPerLineOutlineColor(AssDialogue *line) const {
+	return GetPerLineColor(line);
+}
+
 template<class FeatureType>
 void VisualTool<FeatureType>::DrawAllFeatures() {
-	wxColour grid_color = to_wx(line_color_secondary_opt->GetColor());
-	gl.SetLineColour(grid_color, 1.0f, 1);
-	wxColour base_fill = to_wx(line_color_primary_opt->GetColor());
+	UpdateLineHueMap();
 	wxColour active_fill = to_wx(highlight_color_secondary_opt->GetColor());
-	wxColour alt_fill = to_wx(line_color_primary_opt->GetColor());
 	for (auto& feature : features) {
-		wxColour fill = base_fill;
+		wxColour fill = GetPerLineBaseColor(feature.line);
 		if (&feature == active_feature)
 			fill = active_fill;
 		else if (sel_features.count(&feature))
-			fill = alt_fill;
+			fill = to_wx(line_color_primary_opt->GetColor());
+		// 轮廓/十字线按行着色，普通控制点填充同色，激活/选中控制点使用统一高亮色
+		gl.SetLineColour(GetPerLineOutlineColor(feature.line), 1.0f, 1);
 		gl.SetFillColour(fill, 0.3f);
+		ScopedClamp clamp(feature, ClampToVideo(feature.pos, GetAnchorMargin(feature.type, feature.size)));
 		feature.Draw(gl);
 	}
 }
@@ -471,6 +675,131 @@ void VisualToolBase::GetLineScale(AssDialogue *diag, Vector2D &scale) {
 	scale = Vector2D(x, y);
 }
 
+void VisualToolBase::GetLineOutline(AssDialogue *diag, Vector2D &outline) {
+	float x = 0.f, y = 0.f;
+
+	if (AssStyle *style = c->ass->GetStyle(diag->Style)) {
+		x = style->outline_w;
+		y = style->outline_w;
+	}
+
+	auto blocks = diag->ParseTags();
+
+	if (param_vec tag = find_tag(blocks, "\\bord")) {
+		x = tag->front().Get(x);
+		y = tag->front().Get(y);
+	}
+	if (param_vec tag = find_tag(blocks, "\\xbord"))
+		x = tag->front().Get(x);
+	if (param_vec tag = find_tag(blocks, "\\ybord"))
+		y = tag->front().Get(y);
+
+	outline = Vector2D(x, y);
+}
+
+void VisualToolBase::GetLineShadow(AssDialogue *diag, Vector2D &shadow) {
+	float x = 0.f, y = 0.f;
+
+	if (AssStyle *style = c->ass->GetStyle(diag->Style)) {
+		x = style->shadow_w;
+		y = style->shadow_w;
+	}
+
+	auto blocks = diag->ParseTags();
+
+	if (param_vec tag = find_tag(blocks, "\\shad")) {
+		x = tag->front().Get(x);
+		y = tag->front().Get(y);
+	}
+	if (param_vec tag = find_tag(blocks, "\\xshad"))
+		x = tag->front().Get(x);
+	if (param_vec tag = find_tag(blocks, "\\yshad"))
+		y = tag->front().Get(y);
+
+	shadow = Vector2D(x, y);
+}
+
+int VisualToolBase::GetLineAlignment(AssDialogue *diag) {
+	int an = 0;
+
+	if (AssStyle *style = c->ass->GetStyle(diag->Style))
+		an = style->alignment;
+	auto blocks = diag->ParseTags();
+	if (param_vec tag = find_tag(blocks, "\\an"))
+		an = tag->front().Get(an);
+
+	return an;
+}
+
+std::pair<Vector2D, Vector2D> VisualToolBase::GetLineBaseExtents(AssDialogue *diag) {
+	double width = 0.;
+	double height = 0.;
+
+	AssStyle style;
+	if (AssStyle *basestyle = c->ass->GetStyle(diag->Style)) {
+		style = AssStyle(basestyle->GetEntryData());
+		style.scalex = 100.;
+		style.scaley = 100.;
+	}
+
+	auto blocks = diag->ParseTags();
+	param_vec ptag = find_tag(blocks, "\\p");
+
+	if (ptag && ptag->front().Get(0)) {		// A drawing
+		Spline spline;
+		spline.SetScale(ptag->front().Get(1));
+		std::string drawing_text;
+		for (auto *block : blocks | agi::of_type<AssDialogueBlockDrawing>())
+			drawing_text += block->GetText();
+		spline.DecodeFromAss(drawing_text);
+
+		if (!spline.size())
+			return std::make_pair(Vector2D(0, 0), Vector2D(0, 0));
+
+		float left = std::numeric_limits<float>::max();
+		float top = std::numeric_limits<float>::max();
+		float right = -std::numeric_limits<float>::max();
+		float bot = -std::numeric_limits<float>::max();
+
+		for (SplineCurve curve : spline) {
+			for (Vector2D pt : curve.AnchorPoints()) {
+				left = std::min(left, pt.X());
+				top = std::min(top, pt.Y());
+				right = std::max(right, pt.X());
+				bot = std::max(bot, pt.Y());
+			}
+		}
+
+		return std::make_pair(Vector2D(left, top), Vector2D(right, bot));
+	} else {
+		if (param_vec tag = find_tag(blocks, "\\fs"))
+			style.fontsize = tag->front().Get(style.fontsize);
+		if (param_vec tag = find_tag(blocks, "\\fn"))
+			style.font = tag->front().Get(style.font);
+
+		std::string text = diag->GetStrippedText();
+		std::vector<std::string> textlines;
+		for (size_t pos = 0; (pos = text.find("\\N", pos)) != std::string::npos; )
+			text.replace(pos, 2, "\n");
+		agi::Split(textlines, text, '\n');
+		for (std::string line : textlines) {
+			double linewidth = 0;
+			double lineheight = 0;
+
+			double descent;
+			double extlead;
+			if (!Automation4::CalculateTextExtents(&style, line, linewidth, lineheight, descent, extlead)) {
+				// meh... let's make some ballpark estimates
+				linewidth = style.fontsize * line.length();
+				lineheight = style.fontsize;
+			}
+			width = std::max(width, linewidth);
+			height += lineheight;
+		}
+		return std::make_pair(Vector2D(0, 0), Vector2D(width, height));
+	}
+}
+
 void VisualToolBase::GetLineClip(AssDialogue *diag, Vector2D &p1, Vector2D &p2, bool &inverse) {
 	inverse = false;
 
@@ -504,11 +833,11 @@ std::string VisualToolBase::GetLineVectorClip(AssDialogue *diag, int &scale, boo
 		tag = find_tag(blocks, "\\clip");
 
 	if (tag && tag->size() == 4) {
-		return agi::format("m %d %d l %d %d %d %d %d %d"
-			, (*tag)[0].Get<int>(), (*tag)[1].Get<int>()
-			, (*tag)[2].Get<int>(), (*tag)[1].Get<int>()
-			, (*tag)[2].Get<int>(), (*tag)[3].Get<int>()
-			, (*tag)[0].Get<int>(), (*tag)[3].Get<int>());
+		return agi::format("m %.2f %.2f l %.2f %.2f %.2f %.2f %.2f %.2f"
+			, (*tag)[0].Get<double>(), (*tag)[1].Get<double>()
+			, (*tag)[2].Get<double>(), (*tag)[1].Get<double>()
+			, (*tag)[2].Get<double>(), (*tag)[3].Get<double>()
+			, (*tag)[0].Get<double>(), (*tag)[3].Get<double>());
 	}
 	if (tag) {
 		scale = std::max((*tag)[0].Get(scale), 1);
@@ -523,16 +852,37 @@ void VisualToolBase::SetSelectedOverride(std::string const& tag, std::string con
 		SetOverride(line, tag, value);
 }
 
+void VisualToolBase::RemoveOverride(AssDialogue *line, std::string const& tag) {
+	if (!line) return;
+	modified_lines.insert(line);
+	auto blocks = line->ParseTags();
+	for (auto ovr : blocks | agi::of_type<AssDialogueBlockOverride>()) {
+		for (size_t i = 0; i < ovr->Tags.size(); i++) {
+			if (tag == ovr->Tags[i].Name) {
+				ovr->Tags.erase(ovr->Tags.begin() + i);
+				i--;
+			}
+		}
+	}
+	line->UpdateText(blocks);
+}
+
 void VisualToolBase::SetOverride(AssDialogue* line, std::string const& tag, std::string const& value) {
 	if (!line) return;
+	modified_lines.insert(line);
 
 	std::string removeTag;
+	std::string removeTag2;
 	if (tag == "\\1c") removeTag = "\\c";
 	else if (tag == "\\frz") removeTag = "\\fr";
 	else if (tag == "\\pos") removeTag = "\\move";
 	else if (tag == "\\move") removeTag = "\\pos";
 	else if (tag == "\\clip") removeTag = "\\iclip";
 	else if (tag == "\\iclip") removeTag = "\\clip";
+	else if (tag == "\\xbord" || tag == "\\ybord") removeTag = "\\bord";
+	else if (tag == "\\xshad" || tag == "\\yshad") removeTag = "\\shad";
+	else if (tag == "\\bord") { removeTag = "\\xbord"; removeTag2 = "\\ybord"; }
+	else if (tag == "\\shad") { removeTag = "\\xshad"; removeTag2 = "\\yshad"; }
 
 	// Get block at start
 	auto blocks = line->ParseTags();
@@ -543,7 +893,7 @@ void VisualToolBase::SetOverride(AssDialogue* line, std::string const& tag, std:
 		// Remove old of same
 		for (size_t i = 0; i < ovr->Tags.size(); i++) {
 			std::string const& name = ovr->Tags[i].Name;
-			if (tag == name || removeTag == name) {
+			if (tag == name || removeTag == name || removeTag2 == name) {
 				ovr->Tags.erase(ovr->Tags.begin() + i);
 				i--;
 			}
@@ -553,11 +903,12 @@ void VisualToolBase::SetOverride(AssDialogue* line, std::string const& tag, std:
 		line->UpdateText(blocks);
 	}
 	else
-		line->Text = "{" + tag + value + "}" + line->Text.get();
+		line->Text = agi::Str("{", tag, value, "}", line->Text.get());
 }
 
 // If only export worked
 template class VisualTool<VisualDraggableFeature>;
 template class VisualTool<ClipCorner>;
 template class VisualTool<VisualToolDragDraggableFeature>;
+template class VisualTool<VisualToolPerspectiveDraggableFeature>;
 template class VisualTool<VisualToolVectorClipDraggableFeature>;

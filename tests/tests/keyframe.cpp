@@ -12,7 +12,7 @@
 // ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 // OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
-/// @file libaegisub_keyframe.cpp
+/// @file keyframe.cpp
 /// @brief agi::keyframe tests
 /// @ingroup video_input
 
@@ -41,8 +41,9 @@ TEST(lagi_keyframe, save) {
 
 TEST(lagi_keyframe, bad_files) {
 	EXPECT_THROW(Load(""), agi::fs::FileSystemError);
-	EXPECT_THROW(Load("data/keyframe/empty.txt"), Error);
-	EXPECT_THROW(Load("data/keyframe/garbage.txt"), Error);
+	// TODO: use more clearly error type
+	EXPECT_THROW(Load("data/keyframe/empty.txt"), agi::InvalidInputException);
+	EXPECT_THROW(Load("data/keyframe/garbage.txt"), agi::InvalidInputException);
 }
 
 TEST(lagi_keyframe, xvid) {

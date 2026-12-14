@@ -33,6 +33,7 @@
 #include "ass_style_storage.h"
 #include "charset_detect.h"
 #include "compat.h"
+#include "dialog_font_chooser.h"
 #include "dialog_manager.h"
 #include "dialog_style_editor.h"
 #include "dialogs.h"
@@ -46,14 +47,13 @@
 #include "subtitle_format.h"
 
 #include <libaegisub/fs.h>
-#include <libaegisub/make_unique.h>
 #include <libaegisub/path.h>
 #include <libaegisub/signal.h>
 #include <libaegisub/split.h>
 #include <libaegisub/vfr.h>
 
 #include <algorithm>
-#include <boost/algorithm/string/trim.hpp>
+#include <chrono>
 #include <functional>
 #include <future>
 #include <memory>
@@ -70,6 +70,7 @@
 #include <wx/msgdlg.h>
 #include <wx/radiobox.h>
 #include <wx/sizer.h>
+#include <wx/statbox.h>
 #include <wx/spinctrl.h>
 #include <wx/textctrl.h>
 #include <wx/textdlg.h>
@@ -126,6 +127,9 @@ class DialogStyleManager final : public wxDialog {
 	void LoadCurrentStyles(int commit_type);
 	/// Enable/disable all of the buttons as appropriate
 	void UpdateButtons();
+	/// @brief 非阻塞地获取已完成枚举的字体列表
+	/// @details 字体枚举仍在后台进行时返回空列表，避免样式编辑器在UI线程等待 shared_future。
+	wxArrayString GetAvailableFontList();
 	/// Move styles up or down
 	/// @param storage Storage or current file styles
 	/// @param type 0: up; 1: top; 2: down; 3: bottom; 4: sort
@@ -186,11 +190,11 @@ wxSizer *make_move_buttons(wxWindow *parent, wxButton **up, wxButton **down, wxB
 	wxSizer *sizer = new wxBoxSizer(wxVERTICAL);
 	sizer->AddStretchSpacer(1);
 
-	*up     = add_bitmap_button(parent, sizer, GETIMAGE(arrow_up_24), _("Move style up"));
-	*down   = add_bitmap_button(parent, sizer, GETIMAGE(arrow_down_24), _("Move style down"));
-	*top    = add_bitmap_button(parent, sizer, GETIMAGE(arrow_up_stop_24), _("Move style to top"));
-	*bottom = add_bitmap_button(parent, sizer, GETIMAGE(arrow_down_stop_24), _("Move style to bottom"));
-	*sort   = add_bitmap_button(parent, sizer, GETIMAGE(arrow_sort_24), _("Sort styles alphabetically"));
+	*up     = add_bitmap_button(parent, sizer, ICON(arrow_up), _("Move style up"));
+	*down   = add_bitmap_button(parent, sizer, ICON(arrow_down), _("Move style down"));
+	*top    = add_bitmap_button(parent, sizer, ICON(arrow_up_stop), _("Move style to top"));
+	*bottom = add_bitmap_button(parent, sizer, ICON(arrow_down_stop), _("Move style to bottom"));
+	*sort   = add_bitmap_button(parent, sizer, ICON(arrow_sort), _("Sort styles alphabetically"));
 
 	sizer->AddStretchSpacer(1);
 	return sizer;
@@ -229,10 +233,10 @@ void add_styles(Func1 name_checker, Func2 style_adder) {
 	auto cb = GetClipboard();
 	int failed_to_parse = 0;
 	for (auto tok : agi::Split(cb, '\n')) {
-		tok = boost::trim_copy(tok);
+		tok = agi::Trim(tok);
 		if (tok.empty()) continue;
 		try {
-			AssStyle *s = new AssStyle(agi::str(tok));
+			AssStyle *s = new AssStyle(tok);
 			s->name = unique_name(name_checker, s->name);
 			style_adder(s);
 		}
@@ -261,64 +265,64 @@ DialogStyleManager::DialogStyleManager(agi::Context *context)
 , c(context)
 , commit_connection(c->ass->AddCommitListener(&DialogStyleManager::LoadCurrentStyles, this))
 , active_line_connection(c->selectionController->AddActiveLineListener(&DialogStyleManager::OnActiveLineChanged, this))
-, font_list(std::async(std::launch::async, []() -> wxArrayString {
-	wxArrayString fontList = wxFontEnumerator::GetFacenames();
-	fontList.Sort();
-	return fontList;
-}))
+, font_list(GetPreferredFontFaceListAsync())
 {
 	using std::bind;
 	SetIcon(GETICON(style_toolbutton_16));
 
 	// Catalog
-	wxSizer *CatalogBox = new wxStaticBoxSizer(wxHORIZONTAL,this,_("Catalog of available storages"));
-	CatalogList = new wxComboBox(this,-1, "", wxDefaultPosition, wxSize(-1,-1), 0, nullptr, wxCB_READONLY);
-	wxButton *CatalogNew = new wxButton(this, -1, _("New"));
-	CatalogDelete = new wxButton(this, -1, _("Delete"));
+	auto *CatalogBox = new wxStaticBoxSizer(wxHORIZONTAL,this,_("Catalog of available storages"));
+	auto *CatalogBoxWin = CatalogBox->GetStaticBox();
+	CatalogList = new wxComboBox(CatalogBoxWin, -1, "", wxDefaultPosition, wxDefaultSize, 0, nullptr, wxCB_READONLY);
+	auto *CatalogNew = new wxButton(CatalogBoxWin, -1, _("New"));
+	CatalogDelete = new wxButton(CatalogBoxWin, -1, _("Delete"));
 	CatalogBox->Add(CatalogList,1,wxEXPAND | wxRIGHT,5);
 	CatalogBox->Add(CatalogNew,0,wxRIGHT,5);
 	CatalogBox->Add(CatalogDelete,0,0,0);
 
 	// Storage styles list
-	wxSizer *StorageButtons = make_edit_buttons(this, _("Copy to &current script ->"), &MoveToLocal, &StorageNew, &StorageEdit, &StorageCopy, &StorageDelete);
+	auto *StorageBox = new wxStaticBoxSizer(wxVERTICAL, this, _("Storage"));
+	auto *StorageBoxWin = StorageBox->GetStaticBox();
+	wxSizer *StorageButtons = make_edit_buttons(StorageBoxWin, _("Copy to &current script ->"), &MoveToLocal, &StorageNew, &StorageEdit, &StorageCopy, &StorageDelete);
 
 	wxSizer *StorageListSizer = new wxBoxSizer(wxHORIZONTAL);
-	StorageList = new wxListBox(this, -1, wxDefaultPosition, wxSize(240,250), 0, nullptr, wxLB_EXTENDED);
-	StorageListSizer->Add(StorageList,1,wxEXPAND | wxRIGHT,0);
-	StorageListSizer->Add(make_move_buttons(this, &StorageMoveUp, &StorageMoveDown, &StorageMoveTop, &StorageMoveBottom, &StorageSort), wxSizerFlags().Expand());
+	StorageList = new wxListBox(StorageBoxWin, -1, wxDefaultPosition, this->FromDIP(wxSize(240, 250)), 0, nullptr, wxLB_EXTENDED);
+	StorageListSizer->Add(StorageList,1,wxEXPAND,0);
+	StorageListSizer->Add(make_move_buttons(StorageBoxWin, &StorageMoveUp, &StorageMoveDown, &StorageMoveTop, &StorageMoveBottom, &StorageSort), wxSizerFlags().Expand());
 
-	wxSizer *StorageBox = new wxStaticBoxSizer(wxVERTICAL, this, _("Storage"));
 	StorageBox->Add(StorageListSizer,1,wxEXPAND | wxBOTTOM,5);
 	StorageBox->Add(MoveToLocal,0,wxEXPAND | wxBOTTOM,5);
-	StorageBox->Add(StorageButtons,0,wxEXPAND | wxBOTTOM,0);
+	StorageBox->Add(StorageButtons,0,wxEXPAND,0);
 
 	// Local styles list
-	wxButton *CurrentImport = new wxButton(this, -1, _("&Import from script..."));
-	wxSizer *CurrentButtons = make_edit_buttons(this, _("<- Copy to &storage"), &MoveToStorage, &CurrentNew, &CurrentEdit, &CurrentCopy, &CurrentDelete);
+	auto *CurrentBox = new wxStaticBoxSizer(wxVERTICAL, this, _("Current script"));
+	auto *CurrentBoxWin = CurrentBox->GetStaticBox();
+	wxButton *CurrentImport = new wxButton(CurrentBoxWin, -1, _("&Import from script..."));
+	wxSizer *CurrentButtons = make_edit_buttons(CurrentBoxWin, _("<- Copy to &storage"), &MoveToStorage, &CurrentNew, &CurrentEdit, &CurrentCopy, &CurrentDelete);
 
 	wxSizer *MoveImportSizer = new wxBoxSizer(wxHORIZONTAL);
 	MoveImportSizer->Add(MoveToStorage,1,wxEXPAND | wxRIGHT,5);
 	MoveImportSizer->Add(CurrentImport,1,wxEXPAND,0);
 
 	wxSizer *CurrentListSizer = new wxBoxSizer(wxHORIZONTAL);
-	CurrentList = new wxListBox(this, -1, wxDefaultPosition, wxSize(240,250), 0, nullptr, wxLB_EXTENDED);
-	CurrentListSizer->Add(CurrentList,1,wxEXPAND | wxRIGHT,0);
-	CurrentListSizer->Add(make_move_buttons(this, &CurrentMoveUp, &CurrentMoveDown, &CurrentMoveTop, &CurrentMoveBottom, &CurrentSort), wxSizerFlags().Expand());
+	CurrentList = new wxListBox(CurrentBoxWin, -1, wxDefaultPosition, this->FromDIP(wxSize(240, 250)), 0, nullptr, wxLB_EXTENDED);
+	CurrentListSizer->Add(CurrentList,1,wxEXPAND,0);
+	CurrentListSizer->Add(make_move_buttons(CurrentBoxWin, &CurrentMoveUp, &CurrentMoveDown, &CurrentMoveTop, &CurrentMoveBottom, &CurrentSort), wxSizerFlags().Expand());
 
-	wxSizer *CurrentBox = new wxStaticBoxSizer(wxVERTICAL, this, _("Current script"));
 	CurrentBox->Add(CurrentListSizer,1,wxEXPAND | wxBOTTOM,5);
 	CurrentBox->Add(MoveImportSizer,0,wxEXPAND | wxBOTTOM,5);
-	CurrentBox->Add(CurrentButtons,0,wxEXPAND | wxBOTTOM,0);
+	CurrentBox->Add(CurrentButtons,0,wxEXPAND,0);
 
 	// Buttons
 	wxStdDialogButtonSizer *buttonSizer = CreateStdDialogButtonSizer(wxCANCEL | wxHELP);
 	buttonSizer->GetCancelButton()->SetLabel(_("Close"));
+	buttonSizer->GetHelpButton()->SetLabel(_("Help"));
 	Bind(wxEVT_BUTTON, bind(&HelpButton::OpenPage, "Styles Manager"), wxID_HELP);
 
 	// General layout
 	wxSizer *StylesSizer = new wxBoxSizer(wxHORIZONTAL);
 	StylesSizer->Add(StorageBox,0,wxRIGHT | wxEXPAND,5);
-	StylesSizer->Add(CurrentBox,0,wxLEFT | wxEXPAND,0);
+	StylesSizer->Add(CurrentBox,0,wxEXPAND,0);
 	wxSizer *MainSizer = new wxBoxSizer(wxVERTICAL);
 	MainSizer->Add(CatalogBox,0,wxEXPAND | wxLEFT | wxRIGHT | wxTOP,5);
 	MainSizer->Add(StylesSizer,1,wxEXPAND | wxALL,5);
@@ -327,7 +331,7 @@ DialogStyleManager::DialogStyleManager(agi::Context *context)
 	SetSizerAndFit(MainSizer);
 
 	// Position window
-	persist = agi::make_unique<PersistLocation>(this, "Tool/Style Manager");
+	persist = std::make_unique<PersistLocation>(this, "Tool/Style Manager");
 
 	// Populate lists
 	LoadCatalog();
@@ -338,43 +342,43 @@ DialogStyleManager::DialogStyleManager(agi::Context *context)
 	StorageList->Bind(wxEVT_KEY_DOWN, &DialogStyleManager::OnKeyDown, this);
 	CurrentList->Bind(wxEVT_KEY_DOWN, &DialogStyleManager::OnKeyDown, this);
 
-	StorageMoveUp->Bind(wxEVT_BUTTON, [=](wxCommandEvent&) { MoveStyles(true, 0); });
-	StorageMoveTop->Bind(wxEVT_BUTTON, [=](wxCommandEvent&) { MoveStyles(true, 1); });
-	StorageMoveDown->Bind(wxEVT_BUTTON, [=](wxCommandEvent&) { MoveStyles(true, 2); });
-	StorageMoveBottom->Bind(wxEVT_BUTTON, [=](wxCommandEvent&) { MoveStyles(true, 3); });
-	StorageSort->Bind(wxEVT_BUTTON, [=](wxCommandEvent&) { MoveStyles(true, 4); });
+	StorageMoveUp->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { MoveStyles(true, 0); });
+	StorageMoveTop->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { MoveStyles(true, 1); });
+	StorageMoveDown->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { MoveStyles(true, 2); });
+	StorageMoveBottom->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { MoveStyles(true, 3); });
+	StorageSort->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { MoveStyles(true, 4); });
 
-	CurrentMoveUp->Bind(wxEVT_BUTTON, [=](wxCommandEvent&) { MoveStyles(false, 0); });
-	CurrentMoveTop->Bind(wxEVT_BUTTON, [=](wxCommandEvent&) { MoveStyles(false, 1); });
-	CurrentMoveDown->Bind(wxEVT_BUTTON, [=](wxCommandEvent&) { MoveStyles(false, 2); });
-	CurrentMoveBottom->Bind(wxEVT_BUTTON, [=](wxCommandEvent&) { MoveStyles(false, 3); });
-	CurrentSort->Bind(wxEVT_BUTTON, [=](wxCommandEvent&) { MoveStyles(false, 4); });
+	CurrentMoveUp->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { MoveStyles(false, 0); });
+	CurrentMoveTop->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { MoveStyles(false, 1); });
+	CurrentMoveDown->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { MoveStyles(false, 2); });
+	CurrentMoveBottom->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { MoveStyles(false, 3); });
+	CurrentSort->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { MoveStyles(false, 4); });
 
-	CatalogNew->Bind(wxEVT_BUTTON, [=](wxCommandEvent&) { OnCatalogNew(); });
-	CatalogDelete->Bind(wxEVT_BUTTON, [=](wxCommandEvent&) { OnCatalogDelete(); });
+	CatalogNew->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { OnCatalogNew(); });
+	CatalogDelete->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { OnCatalogDelete(); });
 
-	StorageNew->Bind(wxEVT_BUTTON, [=](wxCommandEvent&) { OnStorageNew(); });
-	StorageEdit->Bind(wxEVT_BUTTON, [=](wxCommandEvent&) { OnStorageEdit(); });
-	StorageCopy->Bind(wxEVT_BUTTON, [=](wxCommandEvent&) { OnStorageCopy(); });
-	StorageDelete->Bind(wxEVT_BUTTON, [=](wxCommandEvent&) { OnStorageDelete(); });
+	StorageNew->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { OnStorageNew(); });
+	StorageEdit->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { OnStorageEdit(); });
+	StorageCopy->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { OnStorageCopy(); });
+	StorageDelete->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { OnStorageDelete(); });
 
-	CurrentNew->Bind(wxEVT_BUTTON, [=](wxCommandEvent&) { OnCurrentNew(); });
-	CurrentEdit->Bind(wxEVT_BUTTON, [=](wxCommandEvent&) { OnCurrentEdit(); });
-	CurrentCopy->Bind(wxEVT_BUTTON, [=](wxCommandEvent&) { OnCurrentCopy(); });
-	CurrentDelete->Bind(wxEVT_BUTTON, [=](wxCommandEvent&) { OnCurrentDelete(); });
+	CurrentNew->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { OnCurrentNew(); });
+	CurrentEdit->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { OnCurrentEdit(); });
+	CurrentCopy->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { OnCurrentCopy(); });
+	CurrentDelete->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { OnCurrentDelete(); });
 
-	CurrentImport->Bind(wxEVT_BUTTON, [=](wxCommandEvent&) { OnCurrentImport(); });
+	CurrentImport->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { OnCurrentImport(); });
 
-	MoveToLocal->Bind(wxEVT_BUTTON, [=](wxCommandEvent&) { OnCopyToCurrent(); });
-	MoveToStorage->Bind(wxEVT_BUTTON, [=](wxCommandEvent&) { OnCopyToStorage(); });
+	MoveToLocal->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { OnCopyToCurrent(); });
+	MoveToStorage->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { OnCopyToStorage(); });
 
-	CatalogList->Bind(wxEVT_COMBOBOX, [=](wxCommandEvent&) { OnChangeCatalog(); });
+	CatalogList->Bind(wxEVT_COMBOBOX, [this](wxCommandEvent&) { OnChangeCatalog(); });
 
-	StorageList->Bind(wxEVT_LISTBOX, [=](wxCommandEvent&) { UpdateButtons(); });
-	StorageList->Bind(wxEVT_LISTBOX_DCLICK, [=](wxCommandEvent&) { OnStorageEdit(); });
+	StorageList->Bind(wxEVT_LISTBOX, [this](wxCommandEvent&) { UpdateButtons(); });
+	StorageList->Bind(wxEVT_LISTBOX_DCLICK, [this](wxCommandEvent&) { OnStorageEdit(); });
 
-	CurrentList->Bind(wxEVT_LISTBOX, [=](wxCommandEvent&) { UpdateButtons(); });
-	CurrentList->Bind(wxEVT_LISTBOX_DCLICK, [=](wxCommandEvent&) { OnCurrentEdit(); });
+	CurrentList->Bind(wxEVT_LISTBOX, [this](wxCommandEvent&) { UpdateButtons(); });
+	CurrentList->Bind(wxEVT_LISTBOX_DCLICK, [this](wxCommandEvent&) { OnCurrentEdit(); });
 }
 
 void DialogStyleManager::LoadCurrentStyles(int commit_type) {
@@ -435,7 +439,7 @@ void DialogStyleManager::LoadCatalog() {
 	// Create a default storage if there are none
 	if (CatalogList->IsListEmpty()) {
 		Store.LoadCatalog("Default");
-		Store.push_back(agi::make_unique<AssStyle>());
+		Store.push_back(std::make_unique<AssStyle>());
 		Store.Save();
 		CatalogList->Append("Default");
 	}
@@ -513,7 +517,7 @@ void DialogStyleManager::OnCopyToStorage() {
 			}
 		}
 		else {
-			Store.push_back(agi::make_unique<AssStyle>(*styleMap.at(selections[i])));
+			Store.push_back(std::make_unique<AssStyle>(*styleMap.at(selections[i])));
 			copied.push_back(styleName);
 		}
 	}
@@ -571,24 +575,31 @@ void DialogStyleManager::CopyToClipboard(wxListBox *list, T const& v) {
 
 void DialogStyleManager::PasteToCurrent() {
 	add_styles(
-		[=](std::string const& str) { return c->ass->GetStyle(str); },
-		[=](AssStyle *s) { c->ass->Styles.push_back(*s); });
+		[this](std::string const& str) { return c->ass->GetStyle(str); },
+		[this](AssStyle *s) { c->ass->Styles.push_back(*s); });
 
 	c->ass->Commit(_("style paste"), AssFile::COMMIT_STYLES);
 }
 
 void DialogStyleManager::PasteToStorage() {
 	add_styles(
-		[=](std::string const& str) { return Store.GetStyle(str); },
-		[=](AssStyle *s) { Store.push_back(std::unique_ptr<AssStyle>(s)); });
+		[this](std::string const& str) { return Store.GetStyle(str); },
+		[this](AssStyle *s) { Store.push_back(std::unique_ptr<AssStyle>(s)); });
 
 	UpdateStorage();
 	StorageList->SetStringSelection(to_wx(Store.back()->name));
 	UpdateButtons();
 }
 
+wxArrayString DialogStyleManager::GetAvailableFontList() {
+	// 用户快速打开样式编辑器时不阻塞UI，等字体枚举完成后下次再提供完整列表。
+	if (font_list.valid() && font_list.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+		return ResolveReadyPreferredFontFaceList(font_list);
+	return {};
+}
+
 void DialogStyleManager::ShowStorageEditor(AssStyle *style, std::string const& new_name) {
-	DialogStyleEditor editor(this, style, c, &Store, new_name, font_list.get());
+	DialogStyleEditor editor(this, style, c, &Store, new_name, GetAvailableFontList(), font_list);
 	if (editor.ShowModal()) {
 		UpdateStorage();
 		StorageList->SetStringSelection(to_wx(editor.GetStyleName()));
@@ -611,7 +622,7 @@ void DialogStyleManager::OnStorageCopy() {
 	if (sel == -1) return;
 
 	ShowStorageEditor(Store[sel], unique_name(
-		[=](std::string const& str) { return Store.GetStyle(str); }, Store[sel]->name));
+		[this](std::string const& str) { return Store.GetStyle(str); }, Store[sel]->name));
 }
 
 void DialogStyleManager::OnStorageDelete() {
@@ -626,7 +637,7 @@ void DialogStyleManager::OnStorageDelete() {
 }
 
 void DialogStyleManager::ShowCurrentEditor(AssStyle *style, std::string const& new_name) {
-	DialogStyleEditor editor(this, style, c, nullptr, new_name, font_list.get());
+	DialogStyleEditor editor(this, style, c, nullptr, new_name, GetAvailableFontList(), font_list);
 	if (editor.ShowModal()) {
 		CurrentList->DeselectAll();
 		CurrentList->SetStringSelection(to_wx(editor.GetStyleName()));
@@ -649,7 +660,7 @@ void DialogStyleManager::OnCurrentCopy() {
 	if (sel == -1) return;
 
 	ShowCurrentEditor(styleMap[sel], unique_name(
-		[=](std::string const& str) { return c->ass->GetStyle(str); },
+		[this](std::string const& str) { return c->ass->GetStyle(str); },
 		styleMap[sel]->name));
 }
 
@@ -666,7 +677,7 @@ void DialogStyleManager::OnCurrentDelete() {
 }
 
 void DialogStyleManager::OnCurrentImport() {
-	auto filename = OpenFileSelector(_("Open subtitles file"), "Path/Last/Subtitles", "", "", SubtitleFormat::GetWildcards(0), this);
+	auto filename = OpenFileSelector(_("Open Subtitles File"), "Path/Last/Subtitles", "", "", SubtitleFormat::GetWildcards(0), this);
 	if (filename.empty()) return;
 
 	std::string charset;
@@ -679,17 +690,18 @@ void DialogStyleManager::OnCurrentImport() {
 
 	AssFile temp;
 	try {
-		auto reader = SubtitleFormat::GetReader(filename, charset);
-		if (!reader)
-			wxMessageBox("Unsupported subtitle format", "Error", wxOK | wxICON_ERROR | wxCENTER, this);
-		else
-			reader->ReadFile(&temp, filename, 0, charset);
+		auto reader = SubtitleFormat::GetReader(filename, charset.c_str());
+		if (!reader) {
+			wxMessageBox(_("Unsupported subtitle format"), _("Error"), wxOK | wxICON_ERROR | wxCENTER, this);
+			return;
+		}
+		reader->ReadFile(&temp, filename, 0, charset.c_str());
 	}
 	catch (agi::Exception const& err) {
-		wxMessageBox(to_wx(err.GetMessage()), "Error", wxOK | wxICON_ERROR | wxCENTER, this);
+		wxMessageBox(to_wx(err.GetMessage()), _("Error"), wxOK | wxICON_ERROR | wxCENTER, this);
 	}
 	catch (...) {
-		wxMessageBox("Unknown error", "Error", wxOK | wxICON_ERROR | wxCENTER, this);
+		wxMessageBox(_("Unknown error"), _("Error"), wxOK | wxICON_ERROR | wxCENTER, this);
 		return;
 	}
 

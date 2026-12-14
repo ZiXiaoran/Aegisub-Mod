@@ -29,26 +29,22 @@
 
 #ifdef WITH_UPDATE_CHECKER
 
-#ifdef _MSC_VER
-#pragma warning(disable : 4250) // 'boost::asio::basic_socket_iostream<Protocol>' : inherits 'std::basic_ostream<_Elem,_Traits>::std::basic_ostream<_Elem,_Traits>::_Add_vtordisp2' via dominance
-#endif
-
 #include "compat.h"
 #include "format.h"
 #include "options.h"
-#include "string_codec.h"
+#include "proxy.h"
+#include "theme.h"
 #include "version.h"
 
+#include <libaegisub/cajun/reader.h>
 #include <libaegisub/dispatch.h>
 #include <libaegisub/exception.h>
-#include <libaegisub/line_iterator.h>
 #include <libaegisub/scoped_ptr.h>
-#include <libaegisub/split.h>
 
-#include <ctime>
-#include <boost/asio/ip/tcp.hpp>
+#include <curl/curl.h>
 #include <functional>
 #include <mutex>
+#include <sstream>
 #include <vector>
 #include <wx/button.h>
 #include <wx/checkbox.h>
@@ -56,12 +52,15 @@
 #include <wx/event.h>
 #include <wx/hyperlink.h>
 #include <wx/intl.h>
+#include <wx/msgdlg.h>
 #include <wx/platinfo.h>
 #include <wx/sizer.h>
 #include <wx/statline.h>
 #include <wx/stattext.h>
 #include <wx/string.h>
-#include <wx/textctrl.h>
+#include <wx/html/htmlwin.h>
+
+#include <regex>
 
 #ifdef __APPLE__
 #include <CoreFoundation/CoreFoundation.h>
@@ -70,6 +69,189 @@
 namespace {
 std::mutex VersionCheckLock;
 
+/// @brief 将文本中的 HTML 特殊字符转义
+/// @param text 原始文本
+/// @return 转义后的文本
+std::string HtmlEscape(const std::string& text) {
+	std::string result;
+	result.reserve(text.size());
+	for (char c : text) {
+		switch (c) {
+			case '&': result += "&amp;"; break;
+			case '<': result += "&lt;"; break;
+			case '>': result += "&gt;"; break;
+			case '"': result += "&quot;"; break;
+			default: result += c; break;
+		}
+	}
+	return result;
+}
+
+/// @brief 处理 Markdown 行内格式（加粗、斜体、行内代码、图片、链接）
+/// @param line 一行文本（已 HTML 转义）
+/// @param code_font
+/// @return 替换行内格式标记后的 HTML 文本
+std::string ProcessInlineMarkdown(const std::string& line, const std::string& code_font = std::string()) {
+	std::string result = line;
+
+	// 行内代码: `code`（可指定使用的代码字体）
+	if (!code_font.empty()) {
+		const std::string repl = std::string("<code><font face=\"") + HtmlEscape(code_font) + "\">$1</font></code>";
+		result = std::regex_replace(result, std::regex("`([^`]+)`"), repl);
+	} else {
+		result = std::regex_replace(result, std::regex("`([^`]+)`"), "<code>$1</code>");
+	}
+
+	// 加粗: **text**
+	result = std::regex_replace(result, std::regex(R"(\*\*([^*]+)\*\*)"), "<b>$1</b>");
+
+	// 斜体: *text*
+	result = std::regex_replace(result, std::regex("\\*([^*]+)\\*"), "<i>$1</i>");
+
+	// 图片: ![alt](url) — wxHtmlWindow 不支持加载外部图片，直接移除
+	result = std::regex_replace(result, std::regex(R"(!\[([^\]]*)\]\(([^)]+)\))"), "");
+
+	// 链接: [text](url) — 转义 URL 并仅允许 http/https，防止属性注入/钓鱼
+	{
+		static const std::regex link_re(R"(\[([^\]]+)\]\(([^)]+)\))");
+		std::string link_out;
+		std::string::const_iterator pos = result.cbegin();
+		std::smatch lm;
+		while (std::regex_search(pos, result.cend(), lm, link_re)) {
+			link_out.append(lm.prefix().first, lm.prefix().second);
+			const std::string link_text = lm[1].str();
+			const std::string link_url = lm[2].str();
+			if (link_url.rfind("http://", 0) == 0 || link_url.rfind("https://", 0) == 0)
+				link_out += "<a href=\"" + HtmlEscape(link_url) + "\">" + HtmlEscape(link_text) + "</a>";
+			else
+				link_out += HtmlEscape(link_text);
+			pos = lm.suffix().first;
+		}
+		link_out.append(pos, result.cend());
+		result = std::move(link_out);
+	}
+
+	return result;
+}
+
+/// @brief 将 GitHub Release 的 Markdown 正文转换为 HTML
+/// @details 支持标题、加粗、斜体、行内代码、链接、无序列表、代码块
+/// @param markdown Markdown 格式文本
+/// @param code_font
+/// @return HTML 格式文本
+std::string MarkdownToHtml(const std::string& markdown, const std::string& code_font = std::string()) {
+	// 预处理: 移除原始 HTML <img> 标签（wxHtmlWindow 不支持加载外部 HTTPS 图片）
+	static const std::regex img_tag_re(R"re(<img\b[^>]*/?>)re", std::regex::icase);
+	std::string preprocessed = std::regex_replace(markdown, img_tag_re, "");
+
+	std::string html = "<html><body>";
+
+	std::istringstream stream(preprocessed);
+	std::string line;
+	bool in_code_block = false;
+	// 支持嵌套列表
+	std::regex list_re(R"re(^(\s*)[-*+]\s+(.*)$)re");
+	std::vector<int> list_stack; //<ul>缩进大小
+
+	while (std::getline(stream, line)) {
+		// 移除行尾 \r
+		if (!line.empty() && line.back() == '\r')
+			line.pop_back();
+
+		// 代码块: ```
+		if (line.substr(0, 3) == "```") {
+			if (in_code_block) {
+				if (!code_font.empty()) html += "</font></pre>";
+				else html += "</pre>";
+				in_code_block = false;
+			} else {
+				while (!list_stack.empty()) { html += "</li></ul>"; list_stack.pop_back(); }
+				if (!code_font.empty()) html += std::string("<pre><font face=\"") + HtmlEscape(code_font) + "\">";
+				else html += "<pre>";
+				in_code_block = true;
+			}
+			continue;
+		}
+
+		if (in_code_block) {
+			html += HtmlEscape(line) + "\n";
+			continue;
+		}
+
+		// 空行：在列表内部保留为空行（不要关闭列表），否则输出换行
+		if (line.empty()) {
+			if (list_stack.empty()) html += "<br>";
+			continue;
+		}
+
+		// 标题: # ## ### ####
+		if (line[0] == '#') {
+			while (!list_stack.empty()) { html += "</li></ul>"; list_stack.pop_back(); }
+			int level = 0;
+			while (level < static_cast<int>(line.size()) && line[level] == '#') level++;
+			if (level >= 1 && level <= 6 && level < static_cast<int>(line.size()) && line[level] == ' ') {
+				std::string content = HtmlEscape(line.substr(level + 1));
+				content = ProcessInlineMarkdown(content, code_font);
+				html += "<h" + std::to_string(level) + ">" + content + "</h" + std::to_string(level) + ">";
+				continue;
+			}
+		}
+
+		// 无序列表（支持嵌套，基于缩进空格数）
+		std::smatch m;
+		if (std::regex_match(line, m, list_re)) {
+			int indent = static_cast<int>(m[1].length());
+			std::string content = m[2];
+
+			while (!list_stack.empty() && indent < list_stack.back()) {
+				html += "</li></ul>";
+				list_stack.pop_back();
+			}
+
+			if (list_stack.empty() || indent > list_stack.back()) {
+				html += "<ul>";
+				list_stack.push_back(indent);
+			} else if (indent == list_stack.back()) {
+				html += "</li>";
+			}
+
+			std::string content_escaped = HtmlEscape(content);
+			content_escaped = ProcessInlineMarkdown(content_escaped, code_font);
+			html += "<li>" + content_escaped;
+			continue;
+		}
+
+		// 非列表时，若有未关闭的列表，则全部关闭
+		while (!list_stack.empty()) { html += "</li></ul>"; list_stack.pop_back(); }
+
+		// 普通段落
+		std::string escaped = HtmlEscape(line);
+		escaped = ProcessInlineMarkdown(escaped, code_font);
+		html += escaped + "<br>";
+	}
+
+	while (!list_stack.empty()) { html += "</li></ul>"; list_stack.pop_back(); }
+	if (in_code_block) {
+		if (!code_font.empty()) html += "</font></pre>";
+		else html += "</pre>";
+	}
+
+	html += "</body></html>";
+	return html;
+}
+
+/// @brief 在 wxHtmlWindow 中点击链接时打开外部浏览器
+class HtmlWindowWithLinks : public wxHtmlWindow {
+public:
+	using wxHtmlWindow::wxHtmlWindow;
+	void OnLinkClicked(const wxHtmlLinkInfo& link) override {
+		const wxString href = link.GetHref();
+		// 仅允许 http/https，避免 javascript:/data: 等危险 scheme 被交给浏览器
+		if (href.StartsWith("http://") || href.StartsWith("https://"))
+			wxLaunchDefaultBrowser(href);
+	}
+};
+
 struct AegisubUpdateDescription {
 	std::string url;
 	std::string friendly_name;
@@ -77,84 +259,122 @@ struct AegisubUpdateDescription {
 };
 
 class VersionCheckerResultDialog final : public wxDialog {
-	void OnCloseButton(wxCommandEvent &evt);
-	void OnRemindMeLater(wxCommandEvent &evt);
 	void OnClose(wxCloseEvent &evt);
 
 	wxCheckBox *automatic_check_checkbox;
 
 public:
-	VersionCheckerResultDialog(wxString const& main_text, const std::vector<AegisubUpdateDescription> &updates);
+	/// @brief 构造更新检查结果对话框
+	/// @param has_update 是否有可用更新
+	/// @param current_ver 当前版本号
+	/// @param update 最新Release信息（可为空）
+	VersionCheckerResultDialog(bool has_update, wxString const &current_ver, const AegisubUpdateDescription &update);
 
-	bool ShouldPreventAppExit() const override { return false; }
+	[[nodiscard]] bool ShouldPreventAppExit() const override { return false; }
 };
 
-VersionCheckerResultDialog::VersionCheckerResultDialog(wxString const& main_text, const std::vector<AegisubUpdateDescription> &updates)
-: wxDialog(nullptr, -1, _("Version Checker"))
+VersionCheckerResultDialog::VersionCheckerResultDialog(bool has_update, wxString const &current_ver, const AegisubUpdateDescription &update)
+	: wxDialog(nullptr, -1, _("Version Checker"), wxDefaultPosition, wxDefaultSize, wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER)
 {
-	const int controls_width = 500;
+	const int controls_width = FromDIP(400);
 
 	wxSizer *main_sizer = new wxBoxSizer(wxVERTICAL);
 
-	wxStaticText *text = new wxStaticText(this, -1, main_text);
-	text->Wrap(controls_width);
-	main_sizer->Add(text, 0, wxBOTTOM|wxEXPAND, 6);
+	// 版本状态区域
+	wxSizer *status_sizer = new wxBoxSizer(wxVERTICAL);
 
-	for (auto const& update : updates) {
-		main_sizer->Add(new wxStaticLine(this), 0, wxEXPAND|wxALL, 6);
-
-		text = new wxStaticText(this, -1, to_wx(update.friendly_name));
-		wxFont boldfont = text->GetFont();
-		boldfont.SetWeight(wxFONTWEIGHT_BOLD);
-		text->SetFont(boldfont);
-		main_sizer->Add(text, 0, wxEXPAND|wxBOTTOM, 6);
-
-		wxTextCtrl *descbox = new wxTextCtrl(this, -1, to_wx(update.description), wxDefaultPosition, wxSize(controls_width,60), wxTE_MULTILINE|wxTE_READONLY);
-		main_sizer->Add(descbox, 0, wxEXPAND|wxBOTTOM, 6);
-
-		main_sizer->Add(new wxHyperlinkCtrl(this, -1, to_wx(update.url), to_wx(update.url)), 0, wxALIGN_LEFT|wxBOTTOM, 6);
+	if (has_update) {
+		auto *status_text = new wxStaticText(this, -1, _("An update to Aegisub is available!"));
+		wxFont status_font = status_text->GetFont();
+		status_font.SetPointSize(status_font.GetPointSize() + 2);
+		status_font.SetWeight(wxFONTWEIGHT_BOLD);
+		status_text->SetFont(status_font);
+		status_text->SetForegroundColour(GetSemanticSuccessColour());
+		status_sizer->Add(status_text, 0, wxBOTTOM, FromDIP(4));
+	} else {
+		auto *status_text = new wxStaticText(this, -1, _("Aegisub is up to date."));
+		wxFont status_font = status_text->GetFont();
+		status_font.SetPointSize(status_font.GetPointSize() + 2);
+		status_font.SetWeight(wxFONTWEIGHT_BOLD);
+		status_text->SetFont(status_font);
+		status_sizer->Add(status_text, 0, wxBOTTOM, FromDIP(4));
 	}
 
+	// 当前版本 / 最新版本对比
+	auto *ver_current = new wxStaticText(this, -1,
+		wxString::Format(_("Current version: %s"), current_ver));
+	status_sizer->Add(ver_current, 0, wxBOTTOM, FromDIP(2));
+
+	if (!update.friendly_name.empty()) {
+		auto *ver_latest = new wxStaticText(this, -1,
+			wxString::Format(_("Latest version: %s"), to_wx(update.friendly_name)));
+		if (has_update)
+			ver_latest->SetForegroundColour(GetSemanticSuccessColour());
+		status_sizer->Add(ver_latest, 0, wxBOTTOM, FromDIP(2));
+	}
+
+	main_sizer->Add(status_sizer, 0, wxEXPAND|wxBOTTOM, FromDIP(8));
+	main_sizer->Add(new wxStaticLine(this), 0, wxEXPAND|wxBOTTOM, FromDIP(8));
+
+	// Release Notes 区域
+	if (!update.description.empty()) {
+		auto *notes_label = new wxStaticText(this, -1, _("Release Notes:"));
+		wxFont notes_font = notes_label->GetFont();
+		notes_font.SetWeight(wxFONTWEIGHT_BOLD);
+		notes_label->SetFont(notes_font);
+		main_sizer->Add(notes_label, 0, wxBOTTOM, FromDIP(4));
+
+		auto *descbox = new HtmlWindowWithLinks(this, -1, wxDefaultPosition,
+			FromDIP(wxSize(controls_width, 240)), wxHW_SCROLLBAR_AUTO);
+		descbox->SetStandardFonts(descbox->GetFont().GetPointSize());
+		// 使用控件当前字体作为代码块与行内代码的显示字体，保证与系统默认字体一致
+		const std::string code_font = from_wx(descbox->GetFont().GetFaceName());
+		descbox->SetPage(to_wx(MarkdownToHtml(update.description, code_font)));
+		main_sizer->Add(descbox, 1, wxEXPAND|wxBOTTOM, FromDIP(8));
+	}
+
+	// 发行页面链接
+	if (!update.url.empty()) {
+		const wxString link_label = has_update ? _("Download from GitHub") : _("View on GitHub");
+		main_sizer->Add(new wxHyperlinkCtrl(this, -1,
+			link_label, to_wx(update.url)),
+			0, wxALIGN_LEFT|wxBOTTOM, FromDIP(8));
+	}
+
+	main_sizer->Add(new wxStaticLine(this), 0, wxEXPAND|wxBOTTOM, FromDIP(8));
+
+	// 底部: 自动检查 + 按钮
 	automatic_check_checkbox = new wxCheckBox(this, -1, _("&Auto Check for Updates"));
 	automatic_check_checkbox->SetValue(OPT_GET("App/Auto/Check For Updates")->GetBool());
+	main_sizer->Add(automatic_check_checkbox, 0, wxEXPAND|wxBOTTOM, FromDIP(8));
 
-	wxButton *remind_later_button = nullptr;
-	if (updates.size() > 0)
-		remind_later_button = new wxButton(this, wxID_NO, _("Remind me again in a &week"));
-
-	wxButton *close_button = new wxButton(this, wxID_OK, _("&Close"));
-	SetAffirmativeId(wxID_OK);
-	SetEscapeId(wxID_OK);
-
-	if (updates.size())
-		main_sizer->Add(new wxStaticLine(this), 0, wxEXPAND|wxALL, 6);
-	main_sizer->Add(automatic_check_checkbox, 0, wxEXPAND|wxBOTTOM, 6);
-
-	auto button_sizer = new wxStdDialogButtonSizer();
+	auto *button_sizer = new wxStdDialogButtonSizer();
+	auto *close_button = new wxButton(this, wxID_OK, _("&Close"));
 	button_sizer->AddButton(close_button);
-	if (remind_later_button)
-		button_sizer->AddButton(remind_later_button);
+	if (has_update) {
+		auto *remind_btn = new wxButton(this, wxID_NO, _("Remind me again in a &week"));
+		button_sizer->AddButton(remind_btn);
+		Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+			const time_t new_next_check_time = time(nullptr) + 7*24*60*60;
+			OPT_SET("Version/Next Check")->SetInt(new_next_check_time);
+			Close();
+		}, wxID_NO);
+	}
 	button_sizer->Realize();
 	main_sizer->Add(button_sizer, 0, wxEXPAND, 0);
 
 	wxSizer *outer_sizer = new wxBoxSizer(wxVERTICAL);
-	outer_sizer->Add(main_sizer, 0, wxALL|wxEXPAND, 12);
+	outer_sizer->Add(main_sizer, 1, wxALL|wxEXPAND, FromDIP(12));
 
 	SetSizerAndFit(outer_sizer);
+	wxTopLevelWindowBase::SetMinSize(FromDIP(wxSize(360, 280)));
 	Centre();
-	Show();
+	wxDialog::Show();
 
+	SetAffirmativeId(wxID_OK);
+	SetEscapeId(wxID_OK);
 	Bind(wxEVT_BUTTON, std::bind(&VersionCheckerResultDialog::Close, this, false), wxID_OK);
-	Bind(wxEVT_BUTTON, &VersionCheckerResultDialog::OnRemindMeLater, this, wxID_NO);
 	Bind(wxEVT_CLOSE_WINDOW, &VersionCheckerResultDialog::OnClose, this);
-}
-
-void VersionCheckerResultDialog::OnRemindMeLater(wxCommandEvent &) {
-	// In one week
-	time_t new_next_check_time = time(nullptr) + 7*24*60*60;
-	OPT_SET("Version/Next Check")->SetInt(new_next_check_time);
-
-	Close();
 }
 
 void VersionCheckerResultDialog::OnClose(wxCloseEvent &) {
@@ -166,8 +386,8 @@ DEFINE_EXCEPTION(VersionCheckError, agi::Exception);
 
 void PostErrorEvent(bool interactive, wxString const& error_text) {
 	if (interactive) {
-		agi::dispatch::Main().Async([=]{
-			new VersionCheckerResultDialog(error_text, {});
+		agi::dispatch::Main().Async([error_text]{
+			wxMessageBox(error_text, _("Version Checker"), wxOK | wxICON_ERROR);
 		});
 	}
 }
@@ -188,7 +408,11 @@ static const char * GetOSShortName() {
 		else if (osver_maj == 6 && osver_min == 1)
 			return "win61"; // 7 and server 2008r2
 		else if (osver_maj == 6 && osver_min == 2)
-			return "win62"; // 8
+			return "win62"; // 8 and server 2012
+		else if (osver_maj == 6 && osver_min == 3)
+			return "win63"; // 8.1 and server 2012r2
+		else if (osver_maj == 10 && osver_min == 0)
+			return "win10"; // 10 or 11 and server 2016/2019
 		else
 			return "windows"; // future proofing? I doubt we run on nt4
 	}
@@ -280,79 +504,93 @@ static wxString GetAegisubLanguage() {
 	return to_wx(OPT_GET("App/Language")->GetString());
 }
 
+size_t writeToStringCb(char *contents, size_t size, size_t nmemb, std::string *s) {
+	s->append(contents, size * nmemb);
+	return size * nmemb;
+}
+
 void DoCheck(bool interactive) {
-	boost::asio::ip::tcp::iostream stream;
-	stream.connect(UPDATE_CHECKER_SERVER, "http");
-	if (!stream)
-		throw VersionCheckError(from_wx(_("Could not connect to updates server.")));
+	CURL *curl;
+	CURLcode res_code;
 
-	agi::format(stream,
-		"GET %s?rev=%d&rel=%d&os=%s&lang=%s&aegilang=%s HTTP/1.0\r\n"
-		"User-Agent: Aegisub %s\r\n"
-		"Host: %s\r\n"
-		"Accept: */*\r\n"
-		"Connection: close\r\n\r\n"
-		, UPDATE_CHECKER_BASE_URL
-		, GetSVNRevision()
-		, (GetIsOfficialRelease() ? 1 : 0)
-		, GetOSShortName()
-		, GetSystemLanguage()
-		, GetAegisubLanguage()
-		, GetAegisubLongVersionString()
-		, UPDATE_CHECKER_SERVER);
+	curl = curl_easy_init();
+	if (!curl)
+		throw VersionCheckError(from_wx(_("Curl could not be initialized.")));
 
-	std::string http_version;
-	stream >> http_version;
-	int status_code;
-	stream >> status_code;
-	if (!stream || http_version.substr(0, 5) != "HTTP/")
-		throw VersionCheckError(from_wx(_("Could not download from updates server.")));
-	if (status_code != 200)
-		throw VersionCheckError(agi::format(_("HTTP request failed, got HTTP response %d."), status_code));
+	// 构建 GitHub Releases API 请求 URL
+	std::string api_url = std::string(UPDATE_CHECKER_SERVER) + UPDATE_CHECKER_BASE_URL;
+	curl_easy_setopt(curl, CURLOPT_URL, api_url.c_str());
+	curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 5L);
+	curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
+	curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 30L);
+	curl_easy_setopt(curl, CURLOPT_USERAGENT, agi::format("Aegisub %s", GetAegisubLongVersionString()).c_str());
+	// 应用偏好设置中的代理
+	proxy::ApplyToCurl(curl);
 
-	stream.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+	// 设置 GitHub API 请求头
+	struct curl_slist *headers = nullptr;
+	headers = curl_slist_append(headers, "Accept: application/vnd.github+json");
+	curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
 
-	// Skip the headers since we don't care about them
-	for (auto const& header : agi::line_iterator<std::string>(stream))
-		if (header.empty()) break;
+	std::string result;
+	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeToStringCb);
+	curl_easy_setopt(curl, CURLOPT_WRITEDATA, &result);
 
-	std::vector<AegisubUpdateDescription> results;
-	for (auto const& line : agi::line_iterator<std::string>(stream)) {
-		if (line.empty()) continue;
+	res_code = curl_easy_perform(curl);
+	curl_slist_free_all(headers);
+	curl_easy_cleanup(curl);
 
-		std::vector<std::string> parsed;
-		agi::Split(parsed, line, '|');
-		if (parsed.size() != 6) continue;
-
-		if (atoi(parsed[1].c_str()) <= GetSVNRevision())
-			continue;
-
-		// 0 and 2 being things that never got used
-		results.push_back(AegisubUpdateDescription{
-			inline_string_decode(parsed[3]),
-			inline_string_decode(parsed[4]),
-			inline_string_decode(parsed[5])
-		});
+	if (res_code != CURLE_OK) {
+		std::string err_msg = agi::format(_("Checking for updates failed: %s."), curl_easy_strerror(res_code));
+		throw VersionCheckError(err_msg);
 	}
 
-	if (!results.empty() || interactive) {
-		agi::dispatch::Main().Async([=]{
-			wxString text;
-			if (results.size() == 1)
-				text = _("An update to Aegisub was found.");
-			else if (results.size() > 1)
-				text = _("Several possible updates to Aegisub were found.");
-			else
-				text = _("There are no updates to Aegisub.");
+	// 解析 GitHub Releases API 的 JSON 响应
+	std::istringstream json_stream(result);
+	json::UnknownElement root;
+	try {
+		json::Reader::Read(root, json_stream);
+	}
+	catch (json::Exception const&) {
+		throw VersionCheckError("Failed to parse update response JSON.");
+	}
 
-			new VersionCheckerResultDialog(text, results);
+	json::Object const& obj = root;
+
+	auto get_string = [&obj](const char* key) -> std::string {
+		auto it = obj.find(key);
+		if (it != obj.end()) {
+			try { return static_cast<json::String const&>(it->second); }
+			catch (...) {}
+		}
+		return {};
+	};
+
+	std::string tag_name = get_string("tag_name");
+	std::string release_name = get_string("name");
+	std::string body = get_string("body");
+	std::string html_url = get_string("html_url");
+
+	AegisubUpdateDescription update_info{
+		html_url,
+		release_name.empty() ? tag_name : release_name,
+		body
+	};
+
+	bool has_update = !tag_name.empty() && IsNewerVersion(tag_name, GetVersionNumber());
+
+	if (has_update || interactive) {
+		wxString current_ver = to_wx(GetVersionNumber());
+		agi::dispatch::Main().Async([has_update, current_ver, update_info]{
+			new VersionCheckerResultDialog(has_update, current_ver, update_info);
 		});
 	}
 }
 }
 
 void PerformVersionCheck(bool interactive) {
-	agi::dispatch::Background().Async([=]{
+	agi::dispatch::Background().Async([interactive]{
 		if (!interactive) {
 			// Automatic checking enabled?
 			if (!OPT_GET("App/Auto/Check For Updates")->GetBool())

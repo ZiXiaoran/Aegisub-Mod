@@ -47,27 +47,34 @@
 #include <wx/dcbuffer.h>
 #include <wx/settings.h>
 
+#include <algorithm>
+
 VideoSlider::VideoSlider (wxWindow* parent, agi::Context *c)
 : wxWindow(parent, -1, wxDefaultPosition, wxDefaultSize, wxWANTS_CHARS | wxFULL_REPAINT_ON_RESIZE)
 , c(c)
 , connections(agi::signal::make_vector({
-	OPT_SUB("Video/Slider/Show Keyframes", [=] { Refresh(false); }),
+	OPT_SUB("Video/Slider/Show Keyframes", [this] { Refresh(false); }),
 	c->videoController->AddSeekListener(&VideoSlider::SetValue, this),
 	c->project->AddVideoProviderListener(&VideoSlider::VideoOpened, this),
 	c->project->AddKeyframesListener(&VideoSlider::KeyframesChanged, this),
 }))
 {
-	SetClientSize(20,25);
-	SetMinSize(wxSize(20, 25));
+	SetClientSize(FromDIP(20), FromDIP(25));
+	SetMinSize(FromDIP(wxSize(20, 25)));
 	SetBackgroundStyle(wxBG_STYLE_PAINT);
+	ime_blocker_.EnsureDisabled(this);
 
 	c->videoSlider = this;
 	VideoOpened(c->project->VideoProvider());
 }
 
+VideoSlider::~VideoSlider() {
+	ime_blocker_.Restore();
+}
+
 void VideoSlider::SetValue(int value) {
 	if (val == value) return;
-	value = mid(0, value, max);
+	value = std::clamp(value, 0, max);
 	if (GetXAtValue(val) != GetXAtValue(value))
 		Refresh(false);
 	val = value;
@@ -155,14 +162,32 @@ void VideoSlider::OnMouse(wxMouseEvent &event) {
 			SetValue(val + (event.GetWheelRotation() > 0 ? -1 : 1));
 			c->videoController->JumpToFrame(val);
 		}
+
 	}
 }
 
 void VideoSlider::OnCharHook(wxKeyEvent &event) {
-	hotkey::check("Video", c, event);
+	ime_blocker_.EnsureDisabled(this);
+
+	// 1) 可打印字符的热键（和视频画面一致）
+	if (HandleHotkeysOnPrintableKey(event, c, {"Video"}))
+		return;
+
+	// 2) 带修饰键的组合（Ctrl+Alt+X 之类）拿不到可打印 unicode，
+	//    这里补一次完整匹配，否则播放/暂停这类热键在定位标获得焦点时会失效。
+	const bool has_modifier = event.ControlDown() || event.AltDown() || event.ShiftDown() || event.MetaDown();
+	if (has_modifier && hotkey::check("Video", c, event))
+		return;
+
+	// 3) 没匹配到就放行，让主窗口的 CHAR_HOOK（Main Frame / Default 上下文）继续处理
+	event.Skip();
 }
 
 void VideoSlider::OnKeyDown(wxKeyEvent &event) {
+	ime_blocker_.EnsureDisabled(this);
+	if (HandleHotkeysOnPrintableKey(event, c, {"Video"}))
+		return;
+
 	// Forward up/down/pgup/pgdn/home/end to grid as those aren't yet handled by commands
 	switch (event.GetKeyCode()) {
 		case WXK_UP:
@@ -189,7 +214,7 @@ void VideoSlider::OnPaint(wxPaintEvent &) {
 	wxColour face = wxSystemSettings::GetColour(wxSYS_COLOUR_3DFACE);
 	wxColour sel(123,251,232);
 	wxColour notSel(sel.Red()*2/5,sel.Green()*2/5,sel.Blue()*2/5);
-	wxColour bord(0,0,0);
+	wxColour bord = wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOWTEXT);
 	int x1,x2,y1,y2;
 
 	// Background
@@ -229,38 +254,43 @@ void VideoSlider::OnPaint(wxPaintEvent &) {
 	// Draw cursor
 	curX = GetXAtValue(val);
 
+	// 游标：半宽 5px（原版 4px，约 1.2 倍）；尖端抬高到 y1-6，让顶部更尖
+	const int chw = 5;
+	const int tipY = y1 - 6;
+
 	// Fill bg
 	dc.SetBrush(wxBrush(face));
 	dc.SetPen(*wxTRANSPARENT_PEN);
-	dc.DrawRectangle(curX-2,y1-1,4,y2-y1+5);
+	dc.DrawRectangle(curX-chw/2,y1-1,chw,y2-y1+5);
 	dc.SetBrush(wxNullBrush);
 
 	// Draw cursor highlights
 	dc.SetPen(wxPen(high));
-	dc.DrawLine(curX,y1-2,curX-4,y1+2);
-	dc.DrawLine(curX-3,y1+2,curX-3,y2+5);
+	dc.DrawLine(curX,tipY,curX-chw,y1+2);
+	dc.DrawLine(curX-chw+1,y1+2,curX-chw+1,y2+5);
 
 	// Draw cursor shades
 	dc.SetPen(wxPen(shad));
-	dc.DrawLine(curX+1,y1-1,curX+4,y1+2);
-	dc.DrawLine(curX+3,y1+2,curX+3,y2+5);
-	dc.DrawLine(curX-3,y2+4,curX+3,y2+4);
+	dc.DrawLine(curX+1,tipY,curX+chw,y1+2);
+	dc.DrawLine(curX+chw-1,y1+2,curX+chw-1,y2+5);
+	dc.DrawLine(curX-chw+1,y2+4,curX+chw-1,y2+4);
 
 	// Draw cursor outline
 	dc.SetPen(wxPen(bord));
-	dc.DrawLine(curX,y1-3,curX-4,y1+1);
-	dc.DrawLine(curX,y1-3,curX+4,y1+1);
-	dc.DrawLine(curX-4,y1+1,curX-4,y2+5);
-	dc.DrawLine(curX+4,y1+1,curX+4,y2+5);
-	dc.DrawLine(curX-3,y2+5,curX+4,y2+5);
-	dc.DrawLine(curX-3,y2,curX+4,y2);
+	dc.DrawLine(curX,tipY,curX-chw,y1+1);
+	dc.DrawLine(curX,tipY,curX+chw,y1+1);
+	dc.DrawLine(curX-chw,y1+1,curX-chw,y2+5);
+	dc.DrawLine(curX+chw,y1+1,curX+chw,y2+5);
+	dc.DrawLine(curX-chw+1,y2+5,curX+chw,y2+5);
+	dc.DrawLine(curX-chw+1,y2,curX+chw,y2);
 
 	// Draw selection
 	dc.SetPen(*wxTRANSPARENT_PEN);
 	dc.SetBrush(HasFocus() ? wxBrush(sel) : wxBrush(notSel));
-	dc.DrawRectangle(curX-3,y2+1,7,4);
+	dc.DrawRectangle(curX-(chw-1),y2+1,2*chw-1,4);
 }
 
 void VideoSlider::OnFocus(wxFocusEvent &) {
+	ime_blocker_.EnsureDisabled(this);
 	Refresh(false);
 }

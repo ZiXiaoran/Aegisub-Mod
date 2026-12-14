@@ -41,18 +41,19 @@
 #include <wx/textctrl.h>
 
 void ShowAboutDialog(wxWindow *parent) {
-	wxDialog d(parent, -1, _("About Aegisub"), wxDefaultPosition, wxDefaultSize, wxCAPTION | wxCLOSE_BOX);
+	wxDialog d(parent, -1, _("About Aegisub sgnB"), wxDefaultPosition, wxDefaultSize, wxCAPTION | wxCLOSE_BOX);
 
 	wxString translatorCredit = _("Translated into LANGUAGE by PERSON\n");
 	if (translatorCredit == "Translated into LANGUAGE by PERSON\n")
 		translatorCredit.clear();
 
 	// Generate about string
-	wxString aboutString = wxString("Aegisub ") + GetAegisubShortVersionString() + ".\n"
-		"Copyright (c) 2005-2019 Rodrigo Braz Monteiro, Niels Martin Hansen, Thomas Goyne et al.\n\n"
+	wxString aboutString = wxString("Aegisub sgnB ") + GetAegisubShortVersionString() + ".\n"
+		"Copyright (c) 2005-2026 Rodrigo Braz Monteiro, Niels Martin Hansen, Thomas Goyne et al.\n\n"
 		"Programmers:\n"
 		"    Alysson Souza e Silva\n"
 		"    Amar Takhar\n"
+		"    Arch1t3cht\n"
 		"    Charlie Jiang\n"
 		"    Dan Donovan\n"
 		"    Daniel Moscoviter\n"
@@ -65,6 +66,7 @@ void ShowAboutDialog(wxWindow *parent) {
 		"    Karl Blomster\n"
 		"    Mike Matsnev\n"
 		"    Moritz Brunner\n"
+		"    Mojie126\n"
 		"    Muhammad Lukman Nasaruddin\n"
 		"    Niels Martin Hansen\n"
 		"    Patryk Pomykalski\n"
@@ -82,10 +84,10 @@ void ShowAboutDialog(wxWindow *parent) {
 		"Additional thanks to:\n"
 		"    Mentar\n"
 		"    Sigurd Tao Lyngse\n"
-		"    Everyone in the Aegisub IRC channel\n"
+		"    Everyone in the Aegisub sgnB IRC channel\n"
 		"    Everyone who ever reported a bug\n"
 		+ translatorCredit + "\n"
-		"Aegisub includes portions from the following other projects:\n"
+		"Aegisub sgnB includes portions from the following other projects:\n"
 		"    wxWidgets - Copyright (c) Julian Smart, Robert Roebling et al;\n"
 		"    wxStyledTextCtrl - Copyright (c) Robin Dunn, Neil Hodgson;\n"
 		"    Scintilla - Copyright (c) Neil Hodgson;\n"
@@ -104,6 +106,7 @@ void ShowAboutDialog(wxWindow *parent) {
 #ifdef WITH_FFMS2
 		"    FFmpeg - Copyright (c) Fabrice Bellard;\n"
 		"    FFMS2 - Copyright (c) Fredrik Mellbin;\n"
+		"    dav1d - Copyright (c) VideoLAN and dav1d authors;\n"
 #endif
 #ifdef WITH_AVISYNTH
 		"    Avisynth 2.5 - Copyright (c) Ben Rudiak-Gould et al;\n"
@@ -121,6 +124,12 @@ void ShowAboutDialog(wxWindow *parent) {
 #ifdef WITH_FFTW3
 		"    FFTW - Copyright (c) Matteo Frigo, Massachusetts Institute of Technology;\n"
 #endif
+#ifdef WITH_UPDATE_CHECKER
+		"    libcurl - Copyright (c) Daniel Stenberg et al;\n"
+#endif
+#ifdef WITH_LIBPORTAL
+		"    libportal - Copyright (c) libportal authors;\n"
+#endif
 		+ _("\nSee the help file for full credits.\n")
 #ifdef BUILD_CREDIT
 		+ fmt_tl("Built by %s on %s.", GetAegisubBuildCredit(), GetAegisubBuildTime())
@@ -131,14 +140,20 @@ void ShowAboutDialog(wxWindow *parent) {
 	wxChar copySymbol = 0xA9;
 	aboutString.Replace("(c)", wxString(copySymbol));
 
-	wxTextCtrl *textctrl = new wxTextCtrl(&d, -1, aboutString, wxDefaultPosition, wxSize(-1, 200), wxTE_MULTILINE | wxTE_READONLY | wxBORDER_NONE);
+	wxTextCtrl *textctrl = new wxTextCtrl(&d, -1, aboutString, wxDefaultPosition, wxDefaultSize, wxTE_MULTILINE | wxTE_READONLY | wxBORDER_NONE);
+#if defined(__WXGTK__) && !wxCHECK_VERSION(3, 1, 3)
+	// Workaround for https://github.com/wxWidgets/wxWidgets/issues/18507
+	textctrl->InvalidateBestSize();
+	textctrl->SetInitialSize();
+#endif
 
 	wxSizer *MainSizer = new wxBoxSizer(wxVERTICAL);
 	MainSizer->Add(new wxStaticBitmap(&d, -1, GETIMAGE(splash)), 0, wxCENTER, 0);
-	MainSizer->Add(new wxStaticLine(&d, wxID_ANY), 0, wxEXPAND | wxALL, 0);
-	MainSizer->Add(textctrl, 0, wxEXPAND | wxALL, 0);
-	MainSizer->Add(new wxStaticLine(&d, wxID_ANY), 0, wxEXPAND | wxALL, 0);
-	MainSizer->Add(d.CreateButtonSizer(wxOK), 0, wxEXPAND | wxALL, 6);
+	MainSizer->Add(new wxStaticLine(&d, wxID_ANY), 0, wxEXPAND, 0);
+	MainSizer->Add(textctrl, 0, wxEXPAND, 0);
+	MainSizer->Add(new wxStaticLine(&d, wxID_ANY), 0, wxEXPAND, 0);
+	MainSizer->Add(d.CreateButtonSizer(wxOK), 0, wxEXPAND | wxALL, d.FromDIP(6));
+	MainSizer->SetMinSize(wxWindow::FromDIP(550, parent), wxWindow::FromDIP(320, parent));
 
 	d.SetSizerAndFit(MainSizer);
 	d.CentreOnParent();

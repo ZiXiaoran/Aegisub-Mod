@@ -104,7 +104,7 @@ DialogSpellChecker::DialogSpellChecker(agi::Context *context)
 , context(context)
 , spellchecker(SpellCheckerFactory::GetSpellChecker())
 {
-	SetIcon(GETICON(spellcheck_toolbutton_16));
+	SetIcons(GETICONS(spellcheck_toolbutton));
 
 	wxSizer *main_sizer = new wxBoxSizer(wxVERTICAL);
 
@@ -127,7 +127,7 @@ DialogSpellChecker::DialogSpellChecker(agi::Context *context)
 	current_word_sizer->Add(new wxStaticText(this, -1, _("Replace with:")), 0, wxALIGN_CENTER_VERTICAL);
 	current_word_sizer->Add(replace_word = new wxTextCtrl(this, -1, ""), wxSizerFlags(1).Expand());
 
-	replace_word->Bind(wxEVT_TEXT, [=](wxCommandEvent&) {
+	replace_word->Bind(wxEVT_TEXT, [this](wxCommandEvent&) {
 		remove_button->Enable(spellchecker->CanRemoveWord(from_wx(replace_word->GetValue())));
 	});
 
@@ -140,13 +140,13 @@ DialogSpellChecker::DialogSpellChecker(agi::Context *context)
 	// List of supported spellchecker languages
 	{
 		if (!spellchecker) {
-			wxMessageBox("No spellchecker available.", "Error", wxOK | wxICON_ERROR | wxCENTER);
+			wxMessageBox(_("No spellchecker available."), _("Error"), wxOK | wxICON_ERROR | wxCENTER);
 			throw agi::UserCancelException("No spellchecker available");
 		}
 
 		dictionary_lang_codes = to_wx(spellchecker->GetLanguageList());
 		if (dictionary_lang_codes.empty()) {
-			wxMessageBox("No spellchecker dictionaries available.", "Error", wxOK | wxICON_ERROR | wxCENTER);
+			wxMessageBox(_("No spellchecker dictionaries available."), _("Error"), wxOK | wxICON_ERROR | wxCENTER);
 			throw agi::UserCancelException("No spellchecker dictionaries available");
 		}
 
@@ -176,7 +176,7 @@ DialogSpellChecker::DialogSpellChecker(agi::Context *context)
 			actions_sizer->Add(checkbox, button_flags);
 			checkbox->SetValue(OPT_GET(opt)->GetBool());
 			checkbox->Bind(wxEVT_CHECKBOX,
-				[=](wxCommandEvent &evt) { OPT_SET(opt)->SetBool(!!evt.GetInt()); });
+				[=, this](wxCommandEvent &evt) { OPT_SET(opt)->SetBool(!!evt.GetInt()); });
 		};
 
 		make_checkbox(_("&Skip Comments"), "Tool/Spell Checker/Skip Comments");
@@ -188,29 +188,29 @@ DialogSpellChecker::DialogSpellChecker(agi::Context *context)
 		button->Bind(wxEVT_BUTTON, &DialogSpellChecker::OnReplace, this);
 
 		actions_sizer->Add(button = new wxButton(this, -1, _("Replace &all")), button_flags);
-		button->Bind(wxEVT_BUTTON, [=](wxCommandEvent&) {
+		button->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
 			auto_replace[from_wx(orig_word->GetValue())] = from_wx(replace_word->GetValue());
 			Replace();
 			FindNext();
 		});
 
 		actions_sizer->Add(button = new wxButton(this, -1, _("&Ignore")), button_flags);
-		button->Bind(wxEVT_BUTTON, [=](wxCommandEvent&) { FindNext(); });
+		button->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { FindNext(); });
 
 		actions_sizer->Add(button = new wxButton(this, -1, _("Ignore a&ll")), button_flags);
-		button->Bind(wxEVT_BUTTON, [=](wxCommandEvent&) {
+		button->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
 			auto_ignore.insert(from_wx(orig_word->GetValue()));
 			FindNext();
 		});
 
 		actions_sizer->Add(add_button = new wxButton(this, -1, _("Add to &dictionary")), button_flags);
-		add_button->Bind(wxEVT_BUTTON, [=](wxCommandEvent&) {
+		add_button->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
 			spellchecker->AddWord(from_wx(orig_word->GetValue()));
 			FindNext();
 		});
 
 		actions_sizer->Add(remove_button = new wxButton(this, -1, _("Remove fro&m dictionary")), button_flags);
-		remove_button->Bind(wxEVT_BUTTON, [=](wxCommandEvent&) {
+		remove_button->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
 			spellchecker->RemoveWord(from_wx(replace_word->GetValue()));
 			SetWord(from_wx(orig_word->GetValue()));
 		});
@@ -314,7 +314,7 @@ bool DialogSpellChecker::CheckLine(AssDialogue *active_line, int start_pos, int 
 		auto auto_rep = auto_replace.find(word);
 		if (auto_rep == auto_replace.end()) {
 #ifdef __WXGTK__
-			// http://trac.wxwidgets.org/ticket/14369
+			// https://github.com/wxWidgets/wxWidgets/issues/14369
 			orig_word->Remove(0, -1);
 			replace_word->Remove(0, -1);
 #endif

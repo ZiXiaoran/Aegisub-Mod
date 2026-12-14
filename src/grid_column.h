@@ -15,15 +15,17 @@
 // Aegisub Project http://www.aegisub.org/
 
 #include "flyweight_hash.h"
+#include "wx/event.h"
 
+#include <cmath>
 #include <memory>
 #include <string>
 #include <vector>
 #include <unordered_map>
+#include <wx/string.h>
 
 class AssDialogue;
 class wxDC;
-class wxString;
 namespace agi { struct Context; }
 
 class WidthHelper {
@@ -41,6 +43,7 @@ class WidthHelper {
 public:
 	void SetDC(wxDC *dc) { this->dc = dc; }
 	void Age();
+	void ClearCache() { widths.clear(); };
 
 	int operator()(boost::flyweight<std::string> const& str);
 	int operator()(std::string const& str);
@@ -67,6 +70,9 @@ public:
 	virtual wxString const& Header() const = 0;
 	virtual wxString const& Description() const = 0;
 	virtual void Paint(wxDC &dc, int x, int y, const AssDialogue *d, const agi::Context *c) const;
+
+	// Returns true if the default action should be skipped
+	virtual bool OnMouseEvent(AssDialogue *d, agi::Context *c, wxMouseEvent &event) const { return false; }
 
 	int Width() const { return width; }
 	bool Visible() const { return visible; }

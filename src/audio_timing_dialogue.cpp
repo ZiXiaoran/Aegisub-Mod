@@ -39,10 +39,12 @@
 #include "selection_controller.h"
 #include "utils.h"
 
+#include <list>
+
 #include <libaegisub/ass/time.h>
-#include <libaegisub/make_unique.h>
 
 #include <boost/range/algorithm.hpp>
+
 #include <wx/pen.h>
 
 namespace {
@@ -324,8 +326,8 @@ class AudioTimingControllerDialogue final : public AudioTimingController {
 	/// The owning project context
 	agi::Context *context;
 
-	/// The time which was clicked on for alt-dragging mode
-	int clicked_ms;
+	/// The time which was clicked on for alt-dragging mode, or INT_MIN if not in alt-draging mode
+	int clicked_ms = INT_MIN;
 
 	/// Autocommit option
 	const agi::OptionValue *auto_commit = OPT_GET("Audio/Auto/Commit");
@@ -339,6 +341,7 @@ class AudioTimingControllerDialogue final : public AudioTimingController {
 	agi::signal::Connection inactive_line_comment_connection;
 	agi::signal::Connection active_line_connection;
 	agi::signal::Connection selection_connection;
+	std::vector<agi::signal::Connection> marker_connections; ///< marker provider信号连接
 
 	/// Update the audio controller's selection
 	void UpdateSelection();
@@ -387,7 +390,7 @@ public:
 
 	// AudioTimingController interface
 	void GetRenderingStyles(AudioRenderingStyleRanges &ranges) const override;
-	void GetLabels(TimeRange const& range, std::vector<AudioLabel> &out) const override { }
+	void GetLabels(TimeRange const&, std::vector<AudioLabel> &) const override { }
 	void Next(NextMode mode) override;
 	void Prev() override;
 	void Revert() override;
@@ -423,9 +426,11 @@ AudioTimingControllerDialogue::AudioTimingControllerDialogue(agi::Context *c)
 , active_line_connection(c->selectionController->AddActiveLineListener(&AudioTimingControllerDialogue::Revert, this))
 , selection_connection(c->selectionController->AddSelectionListener(&AudioTimingControllerDialogue::OnSelectedSetChanged, this))
 {
-	keyframes_provider.AddMarkerMovedListener([=]{ AnnounceMarkerMoved(); });
-	video_position_provider.AddMarkerMovedListener([=]{ AnnounceMarkerMoved(); });
-	seconds_provider.AddMarkerMovedListener([=]{ AnnounceMarkerMoved(); });
+	marker_connections = agi::signal::make_vector({
+		keyframes_provider.AddMarkerMovedListener([this]{ AnnounceMarkerMoved(); }),
+		video_position_provider.AddMarkerMovedListener([this]{ AnnounceMarkerMoved(); }),
+		seconds_provider.AddMarkerMovedListener([this]{ AnnounceMarkerMoved(); }),
+	});
 
 	Revert();
 }
@@ -443,8 +448,8 @@ void AudioTimingControllerDialogue::GetMarkers(const TimeRange &range, AudioMark
 		boost::upper_bound(markers, range.end(), marker_ptr_cmp()),
 		back_inserter(out_markers));
 
-	keyframes_provider.GetMarkers(range, out_markers);
 	video_position_provider.GetMarkers(range, out_markers);
+	keyframes_provider.GetMarkers(range, out_markers);
 }
 
 void AudioTimingControllerDialogue::OnSelectedSetChanged()
@@ -633,7 +638,7 @@ std::vector<AudioMarker*> AudioTimingControllerDialogue::OnLeftClick(int ms, boo
 	return ret;
 }
 
-std::vector<AudioMarker*> AudioTimingControllerDialogue::OnRightClick(int ms, bool, int sensitivity, int snap_range)
+std::vector<AudioMarker*> AudioTimingControllerDialogue::OnRightClick(int ms, bool, int, int snap_range)
 {
 	clicked_ms = INT_MIN;
 	std::vector<AudioMarker*> ret = GetRightMarkers();
@@ -895,8 +900,8 @@ int AudioTimingControllerDialogue::SnapMarkers(int snap_range, std::vector<Audio
 
 		snap_markers.clear();
 		TimeRange range(pos - snap_range, pos + snap_range);
-		keyframes_provider.GetMarkers(range, snap_markers);
-		video_position_provider.GetMarkers(range, snap_markers);
+		keyframes_provider.GetSnapMarkers(range, snap_markers);
+		video_position_provider.GetSnapMarkers(range, snap_markers);
 
 		for (const auto marker : snap_markers)
 		{
@@ -924,5 +929,5 @@ int AudioTimingControllerDialogue::SnapMarkers(int snap_range, std::vector<Audio
 
 std::unique_ptr<AudioTimingController> CreateDialogueTimingController(agi::Context *c)
 {
-	return agi::make_unique<AudioTimingControllerDialogue>(c);
+	return std::make_unique<AudioTimingControllerDialogue>(c);
 }
